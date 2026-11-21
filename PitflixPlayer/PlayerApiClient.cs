@@ -53,7 +53,7 @@ public sealed class SubtitleTrack
 
 internal static class PlayerApiClient
 {
-    private const string BaseUrl = "http://localhost:5280/api/player";
+    private static readonly string BaseUrl = PitflixApiAddress.Origin + "/api/player";
 
     private static readonly HttpClient Http = new()
     {
@@ -175,7 +175,7 @@ internal static class PlayerApiClient
     /// and <paramref name="Overview"/> the synopsis — both for the title quick-info popup.</summary>
     public sealed record MediaInfo(string Title, string? Subtitle, string? Meta = null, string? Overview = null);
 
-    private const string ApiRoot = "http://localhost:5280/api";
+    private static readonly string ApiRoot = PitflixApiAddress.Origin + "/api";
 
     public static async Task<MediaInfo?> GetEpisodeInfoAsync(int episodeId,
                                                               CancellationToken ct = default)

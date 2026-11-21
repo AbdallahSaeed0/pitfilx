@@ -809,7 +809,7 @@ pub fn player3_open(
           "startPosition": req.start_position.unwrap_or(0.0),
           "subtitleTrack": req.subtitle_track,
         });
-        player3_http_post("127.0.0.1:5280", "/api/player/play", &body.to_string())
+        player3_http_post(&crate::api_authority(), "/api/player/play", &body.to_string())
             .map_err(|e| format!("Failed to start backend session: {e}"))?;
 
         // Give the backend 500 ms to finish setting up the mpv pipe before
@@ -885,8 +885,9 @@ pub fn player3_open(
 
     eprintln!("[player3_open] launching: {}", player_exe.display());
 
-    // 4. Launch PitflixPlayer.exe
+    // 4. Launch PitflixPlayer.exe — telling it which port this run's API is on (5280 or a fallback).
     let mut child = std::process::Command::new(&player_exe)
+        .env("PITFLIX_LISTEN_URLS", format!("http://{}", crate::api_authority()))
         .spawn()
         .map_err(|e| {
             let msg = format!(

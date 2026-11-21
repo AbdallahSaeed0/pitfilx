@@ -263,29 +263,19 @@ function App() {
 }
 
 /** Shown when the API can't be reached. Names the cause when the desktop shell knows it (e.g. another
- * program holding port 5280) — the shell keeps restarting the server meanwhile. */
+ * program holding the port) — the shell keeps restarting the server, on another port if needed. */
 function ApiUnreachable({ fetching, onRetry }: { fetching: boolean; onRetry: () => void }) {
   const { data: problem } = useQuery({
     queryKey: ["api-startup-problem"],
     queryFn: async () => (isTauri() ? await invoke<string | null>("api_startup_problem") : null),
     refetchInterval: 3_000,
   });
-  const portBlocked = !!problem && problem.startsWith("Port 5280");
   return (
     <div className="flex min-h-screen flex-col items-center justify-center gap-2 bg-pitflix-bg px-6 text-center">
       <p className="text-sm font-medium text-white">Could not reach Pitflix</p>
       <p className="max-w-md text-xs text-pitflix-subtle">
-        {problem ?? "Start the API (desktop app starts it automatically) or check your connection on port 5280. Retrying automatically…"}
+        {problem ?? "Pitflix's server isn't answering yet. Retrying automatically…"}
       </p>
-      {portBlocked && (
-        <p className="max-w-md text-xs text-pitflix-subtle">
-          Closing that program frees the port. To stop this for good, run once in an admin terminal:
-          <br />
-          <code className="mt-1 inline-block select-all rounded bg-white/10 px-2 py-1 text-[11px] text-white">
-            netsh int ipv4 add excludedportrange protocol=tcp startport=5280 numberofports=1
-          </code>
-        </p>
-      )}
       <button
         type="button"
         onClick={onRetry}

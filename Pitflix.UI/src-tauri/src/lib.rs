@@ -562,8 +562,12 @@ fn spawn_api_process(exe: &std::path::Path) -> std::io::Result<Child> {
         }
     }
 
+    let url = api_origin_string();
     cmd.current_dir(workdir)
-        .env("ASPNETCORE_URLS", "http://127.0.0.1:5280")
+        .env("ASPNETCORE_URLS", &url)
+        // Read first by Program.cs, and inherited by PitflixPlayer (launched by the API), which
+        // uses it to find the API on whatever port was picked.
+        .env("PITFLIX_LISTEN_URLS", &url)
         .env("DOTNET_ENVIRONMENT", "Production")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -579,9 +583,11 @@ fn spawn_api_process(exe: &std::path::Path) -> std::io::Result<Child> {
         .map(PathBuf::from)
         .unwrap_or_else(|| exe.into());
 
+    let url = api_origin_string();
     Command::new(exe)
         .current_dir(workdir)
-        .env("ASPNETCORE_URLS", "http://127.0.0.1:5280")
+        .env("ASPNETCORE_URLS", &url)
+        .env("PITFLIX_LISTEN_URLS", &url)
         .env("DOTNET_ENVIRONMENT", "Production")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -589,15 +595,91 @@ fn spawn_api_process(exe: &std::path::Path) -> std::io::Result<Child> {
         .spawn()
 }
 
-/// Is the API accepting connections on 127.0.0.1:5280?
+/// The port the API prefers. Trakt's OAuth redirect is registered as localhost:5280, so it's always
+/// tried first; any other port is only a fallback when 5280 can't be used.
+const PREFERRED_API_PORT: u16 = 5280;
+
+/// The port this run's API uses (0 = not chosen yet). Picked once, before the API starts, and
+/// changed only if the API has to move (see `supervise_api_startup`).
+static API_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+
+/// Can we listen on 127.0.0.1:`port` right now?
+fn can_bind_loopback(port: u16) -> bool {
+    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+fn port_answers(port: u16, timeout: Duration) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&addr, timeout).is_ok()
+}
+
+/// A free port other than `avoid`: the next few after 5280 (easy to recognise), else any port
+/// Windows hands out.
+fn find_fallback_port(avoid: u16) -> u16 {
+    for p in (PREFERRED_API_PORT + 1)..=(PREFERRED_API_PORT + 19) {
+        if p != avoid && can_bind_loopback(p) {
+            return p;
+        }
+    }
+    std::net::TcpListener::bind(("127.0.0.1", 0))
+        .and_then(|l| l.local_addr())
+        .map(|a| a.port())
+        .unwrap_or(PREFERRED_API_PORT)
+}
+
+/// Picks the API port: 5280 when it's free (or when a Pitflix API is already listening there, e.g.
+/// a dev `dotnet run`), otherwise a free fallback. Any program can hold 5280 — on some PCs Windows
+/// even hands it out as the source port of ordinary outgoing connections — so the port is never
+/// assumed to be available.
+fn choose_api_port() -> u16 {
+    if skip_bundled_api()
+        || port_answers(PREFERRED_API_PORT, Duration::from_millis(150))
+        || can_bind_loopback(PREFERRED_API_PORT)
+    {
+        return PREFERRED_API_PORT;
+    }
+    let p = find_fallback_port(PREFERRED_API_PORT);
+    log_to_sidecar_file(&format!("Pitflix: port {PREFERRED_API_PORT} is taken; using {p} for the API."));
+    p
+}
+
+/// This run's API port, choosing it on first use (setup and the page may ask in either order).
+fn api_port() -> u16 {
+    use std::sync::atomic::Ordering;
+    let current = API_PORT.load(Ordering::SeqCst);
+    if current != 0 {
+        return current;
+    }
+    let chosen = choose_api_port();
+    match API_PORT.compare_exchange(0, chosen, Ordering::SeqCst, Ordering::SeqCst) {
+        Ok(_) => chosen,
+        Err(already) => already,
+    }
+}
+
+fn api_origin_string() -> String {
+    format!("http://127.0.0.1:{}", api_port())
+}
+
+/// "127.0.0.1:<port>" for the small raw-HTTP helpers that talk to the API.
+pub(crate) fn api_authority() -> String {
+    format!("127.0.0.1:{}", api_port())
+}
+
+/// The API's origin for the page (it builds every API/image URL from this).
+#[tauri::command]
+fn api_origin() -> String {
+    api_origin_string()
+}
+
+/// Is the API accepting connections on its port?
 ///
 /// Never use a plain `TcpStream::connect` for this on Windows: connecting to a closed loopback
 /// port doesn't fail fast with "refused" — Windows retries the SYN and only gives up after ~2s.
 /// That single check in `setup()` used to delay starting the API by 2s on every launch. A
 /// listening loopback port accepts in well under a millisecond, so a short timeout is safe.
 fn api_port_open(timeout: Duration) -> bool {
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 5280));
-    TcpStream::connect_timeout(&addr, timeout).is_ok()
+    port_answers(api_port(), timeout)
 }
 
 static MAIN_WINDOW_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -633,10 +715,11 @@ fn set_api_startup_problem(msg: Option<String>) {
     }
 }
 
-/// Which process currently holds local TCP port 5280 (listening OR using it as the source port of
+/// Which process currently holds local TCP `port` (listening OR using it as the source port of
 /// an outgoing connection), as "name.exe (pid N)". Uses netstat/tasklist so it needs no extra deps.
 #[cfg(windows)]
-fn port_5280_holder() -> Option<String> {
+fn port_holder(port: u16) -> Option<String> {
+    let suffix = format!(":{port}");
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let out = Command::new("netstat")
@@ -648,7 +731,7 @@ fn port_5280_holder() -> Option<String> {
     let pid = text.lines().find_map(|line| {
         let cols: Vec<&str> = line.split_whitespace().collect();
         // Proto  Local  Foreign  State  PID
-        if cols.len() >= 5 && cols[1].ends_with(":5280") {
+        if cols.len() >= 5 && cols[1].ends_with(&suffix) {
             cols.last().and_then(|p| p.parse::<u32>().ok()).filter(|p| *p != 0)
         } else {
             None
@@ -673,24 +756,27 @@ fn port_5280_holder() -> Option<String> {
 }
 
 #[cfg(not(windows))]
-fn port_5280_holder() -> Option<String> {
+fn port_holder(_port: u16) -> Option<String> {
     None
 }
 
-/// Keeps (re)starting the bundled API until it is listening.
+/// Keeps (re)starting the bundled API until it is listening — on another free port if its port
+/// was taken in the meantime.
 ///
-/// The API can't start while another program holds port 5280. On this user's PC Windows hands out
+/// The API exits immediately if its port is in use. On this user's PC Windows hands out
 /// outgoing-connection ports from 1024 up (not the default 49152+), so after a reboot another app's
-/// ordinary HTTPS connection (EA's background service) got 5280 and the API exited immediately —
-/// leaving "Could not reach Pitflix" until the app was restarted. Now the sidecar is retried every
-/// few seconds, so Pitflix recovers on its own as soon as the port is free again.
+/// ordinary HTTPS connection (EA's background service) got 5280 and Pitflix was stuck on "Could not
+/// reach Pitflix". The port is picked free at startup (`choose_api_port`); if it gets taken between
+/// that check and the API binding it, the API moves to a fallback port and the page is told to
+/// reload (`api-origin-changed`) so it follows.
 fn supervise_api_startup(app: tauri::AppHandle, exe: PathBuf) {
+    use std::sync::atomic::Ordering;
     let deadline = std::time::Instant::now() + Duration::from_secs(30 * 60);
     let mut restarts = 0u32;
     loop {
         if api_port_open(Duration::from_millis(150)) {
             set_api_startup_problem(None);
-            log_to_sidecar_file(&format!("Pitflix: API ready on 5280 (restarts: {restarts})."));
+            log_to_sidecar_file(&format!("Pitflix: API ready on {} (restarts: {restarts}).", api_port()));
             return;
         }
         if std::time::Instant::now() >= deadline {
@@ -705,15 +791,27 @@ fn supervise_api_startup(app: tauri::AppHandle, exe: PathBuf) {
             }))
             .unwrap_or(false);
         if exited {
-            let holder = port_5280_holder();
-            set_api_startup_problem(Some(match &holder {
-                Some(h) => format!("Port 5280 is being used by {h}, so Pitflix's server can't start. Retrying automatically…"),
-                None => "Pitflix's server stopped while starting. Retrying automatically…".to_string(),
-            }));
-            log_to_sidecar_file(&format!("Pitflix: API exited before listening; port holder: {holder:?}. Restarting."));
-            std::thread::sleep(Duration::from_secs(3));
-            if api_port_open(Duration::from_millis(150)) {
-                continue;
+            let port = api_port();
+            let holder = port_holder(port);
+            log_to_sidecar_file(&format!("Pitflix: API exited before listening on {port}; holder: {holder:?}."));
+            if !can_bind_loopback(port) {
+                // Port taken — move instead of waiting for the other program to let go.
+                let next = find_fallback_port(port);
+                API_PORT.store(next, Ordering::SeqCst);
+                log_to_sidecar_file(&format!("Pitflix: moving the API from {port} to {next}."));
+                set_api_startup_problem(Some(format!(
+                    "Port {port} is being used by {}, so Pitflix's server is starting on port {next} instead…",
+                    holder.as_deref().unwrap_or("another program")
+                )));
+                let _ = app.emit("api-origin-changed", api_origin_string());
+            } else {
+                set_api_startup_problem(Some(
+                    "Pitflix's server stopped while starting. Retrying automatically…".to_string(),
+                ));
+                std::thread::sleep(Duration::from_secs(3));
+                if api_port_open(Duration::from_millis(150)) {
+                    continue;
+                }
             }
             if let Ok(c) = spawn_api_process(&exe) {
                 restarts += 1;
@@ -1071,7 +1169,7 @@ fn release_any_player_lock_on_paths(app: tauri::AppHandle, target_keys: &[String
     // ask it to stop — PlayerService.StopAsync blocks until mpv actually exits (or kills it after
     // a 3 s grace period) before returning, so the file is released by the time this call returns.
     if let Ok(body) =
-        player::tauri_commands::player3_http_get("127.0.0.1:5280", "/api/player/session")
+        player::tauri_commands::player3_http_get(&api_authority(), "/api/player/session")
     {
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
             let session_path = json
@@ -1081,7 +1179,7 @@ fn release_any_player_lock_on_paths(app: tauri::AppHandle, target_keys: &[String
             if let Some(p) = session_path {
                 if target_keys.contains(&normalize_path_key(p).to_lowercase()) {
                     let _ = player::tauri_commands::player3_http_post(
-                        "127.0.0.1:5280",
+                        &api_authority(),
                         "/api/player/stop",
                         "{}",
                     );
@@ -1551,6 +1649,7 @@ pub fn run() {
             wait_for_api_ready,
             boot_window_ready,
             api_startup_problem,
+            api_origin,
             device_read_dir,
             device_move_entries,
             device_delete_entries,
@@ -1752,7 +1851,7 @@ pub fn run() {
             }
             else if api_port_open(Duration::from_millis(150)) {
                 log_to_sidecar_file(
-                    "Pitflix: 127.0.0.1:5280 already in use; skipping bundled sidecar (use that API or stop it).",
+                    "Pitflix: a Pitflix API already answers on 127.0.0.1:5280; using it instead of the bundled sidecar.",
                 );
             }
             else {
@@ -1875,4 +1974,33 @@ pub fn run() {
             playback_orchestrator::notify_session_closed(&app_handle);
         }
     });
+}
+
+#[cfg(test)]
+mod api_port_tests {
+    use super::*;
+
+    /// A port another program is using (listening, or as the source port of a connection) must be
+    /// seen as unavailable, and a different free port must be found instead.
+    #[test]
+    fn taken_port_is_detected_and_a_free_fallback_is_found() {
+        let held = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind a test port");
+        let taken = held.local_addr().unwrap().port();
+
+        assert!(!can_bind_loopback(taken), "a held port must not look free");
+
+        let fallback = find_fallback_port(taken);
+        assert_ne!(fallback, taken);
+        assert!(can_bind_loopback(fallback), "the fallback port must actually be free");
+        drop(held);
+    }
+
+    #[test]
+    fn port_answers_only_when_something_listens() {
+        let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = held.local_addr().unwrap().port();
+        assert!(port_answers(port, Duration::from_millis(300)));
+        drop(held);
+        assert!(!port_answers(port, Duration::from_millis(150)));
+    }
 }

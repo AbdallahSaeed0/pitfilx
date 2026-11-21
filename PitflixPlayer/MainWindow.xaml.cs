@@ -201,7 +201,7 @@ public partial class MainWindow : Window
             Dispatcher.Invoke(() =>
             {
                 MessageBox.Show(
-                    $"Could not reach Pitflix API at http://localhost:5280\n\n{lastEx.Message}\n\n" +
+                    $"Could not reach Pitflix API at {PitflixApiAddress.Origin}\n\n{lastEx.Message}\n\n" +
                     "Make sure Pitflix.API is running first.",
                     "PitflixPlayer — API unreachable",
                     MessageBoxButton.OK, MessageBoxImage.Error);

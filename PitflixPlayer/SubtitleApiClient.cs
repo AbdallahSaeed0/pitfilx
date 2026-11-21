@@ -61,7 +61,7 @@ internal sealed class PlaybackResolveInfo
 /// <summary>HTTP client for Pitflix.API subtitle endpoints (same routes as the React app).</summary>
 internal static class SubtitleApiClient
 {
-    private const string ApiRoot = "http://localhost:5280/api";
+    private static readonly string ApiRoot = PitflixApiAddress.Origin + "/api";
 
     private static readonly HttpClient Http = new()
     {

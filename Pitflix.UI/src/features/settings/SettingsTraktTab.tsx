@@ -5,8 +5,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Clapperboard } from "lucide-react";
 import { disconnectTrakt, getTraktAuthUrl, getTraktStatus, patchTraktSettings, syncTraktNow } from "../../api/trakt";
 import { formatScanOrApiError } from "./settingsTypes";
+import { API_ORIGIN } from "../../api/client";
 
+/** Registered on the user's Trakt app, so it stays on the API's preferred port even when this run's
+ * API had to fall back to another one (see lib.rs choose_api_port). */
 const REDIRECT_URI = "http://localhost:5280/api/trakt/callback";
+const onFallbackPort = new URL(API_ORIGIN).port !== "5280";
 
 export function SettingsTraktTab() {
   const qc = useQueryClient();
@@ -122,6 +126,14 @@ export function SettingsTraktTab() {
         <Clapperboard className="h-4 w-4 text-red-400" strokeWidth={2} />
         Trakt
       </h2>
+
+      {onFallbackPort && (
+        <p className="mb-4 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-200">
+          Pitflix's server is on port {new URL(API_ORIGIN).port} this time because another program was using
+          5280. Syncing keeps working, but connecting (signing in to) Trakt needs port 5280 — restart Pitflix
+          once that program is closed if you need to sign in.
+        </p>
+      )}
 
       {!appConfigured ? (
         <div className="space-y-3">

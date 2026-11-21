@@ -44,6 +44,8 @@ const EXCLUDED_KEY_PREFIXES = [
 
 type PersistedPayload = {
   savedAt: number;
+  /** API origin the data was fetched from — its image URLs only work against that origin. */
+  apiOrigin?: string;
   state: ReturnType<typeof dehydrate>;
 };
 
@@ -74,13 +76,16 @@ function reviver(_key: string, value: unknown): unknown {
 }
 
 /** Restores a previous session's cache. Call before the first render; safe to call when nothing is stored. */
-export function restoreQueryCache(client: QueryClient): void {
+export function restoreQueryCache(client: QueryClient, apiOrigin: string): void {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return;
     const payload = JSON.parse(raw, reviver) as PersistedPayload;
     if (!payload?.state || typeof payload.savedAt !== "number") return;
-    if (Date.now() - payload.savedAt > MAX_AGE_MS) {
+    // Saved while the API ran on another port: its /images URLs point at that port and would all
+    // fail now. A payload from before origins were recorded is assumed to be the default port.
+    const savedOrigin = payload.apiOrigin ?? "http://127.0.0.1:5280";
+    if (Date.now() - payload.savedAt > MAX_AGE_MS || savedOrigin !== apiOrigin) {
       localStorage.removeItem(STORAGE_KEY);
       return;
     }
@@ -92,7 +97,7 @@ export function restoreQueryCache(client: QueryClient): void {
 }
 
 /** Starts throttled persistence. Returns an unsubscribe function. */
-export function startQueryCachePersistence(client: QueryClient): () => void {
+export function startQueryCachePersistence(client: QueryClient, apiOrigin: string): () => void {
   let timer: number | undefined;
 
   const write = () => {
@@ -108,7 +113,7 @@ export function startQueryCachePersistence(client: QueryClient): () => void {
         shouldDehydrateMutation: () => false,
       });
       const serialized = JSON.stringify(
-        { savedAt: Date.now(), state } satisfies PersistedPayload,
+        { savedAt: Date.now(), apiOrigin, state } satisfies PersistedPayload,
         replacer,
       );
       if (serialized.length > MAX_BYTES) return;

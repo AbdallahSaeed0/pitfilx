@@ -15,9 +15,14 @@ function normalizePitflixApiOrigin(raw: string | undefined): string {
   return s;
 }
 
-/** Origin for JSON API and `/images/*` (no trailing slash, no `/api`). */
+/**
+ * Origin for JSON API and `/images/*` (no trailing slash, no `/api`). In the desktop app the shell
+ * picks the API's port at launch (5280, or a free fallback when 5280 is taken) and main.tsx stores
+ * it on `window` before this module loads.
+ */
 export const API_ORIGIN = normalizePitflixApiOrigin(
-  typeof import.meta !== "undefined" ? (import.meta.env.VITE_API_ORIGIN as string | undefined) : undefined,
+  (typeof window !== "undefined" ? window.__PITFLIX_API_ORIGIN__ : undefined) ??
+    (typeof import.meta !== "undefined" ? (import.meta.env.VITE_API_ORIGIN as string | undefined) : undefined),
 );
 
 const api = axios.create({
@@ -25,8 +30,8 @@ const api = axios.create({
   timeout: 30000,
 });
 
-/** Only the bundled sidecar (127.0.0.1/localhost:5280) is started by the desktop shell. */
-const IS_BUNDLED_API = /^https?:\/\/(127\.0\.0\.1|localhost):5280$/i.test(API_ORIGIN);
+/** Only a local API (the bundled sidecar, on whatever port it got) is started by the desktop shell. */
+const IS_BUNDLED_API = /^https?:\/\/(127\.0\.0\.1|localhost):\d+$/i.test(API_ORIGIN);
 
 let apiReadyPromise: Promise<void> | null = null;
 
