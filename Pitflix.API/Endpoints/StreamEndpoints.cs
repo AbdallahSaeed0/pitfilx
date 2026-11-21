@@ -862,6 +862,82 @@ public static class StreamEndpoints
             return Results.Text(payload, "application/json");
         });
 
+        // —— Title cards for curated watch guides (e.g. the Marvel "before Doomsday" order) ——
+        // `items` = comma-separated "m:<tmdbId>" (movie) / "t:<tmdbId>" (TV), returned in the same
+        // order with title/poster/year. Mixed movies + shows, which TMDB collections can't express.
+        app.MapGet("/api/stream/title-previews", async (string? items, HttpContext httpContext, IMemoryCache memoryCache, IHttpClientFactory httpFactory, IResolvedApiKeysAccessor apiKeys, CancellationToken ct) =>
+        {
+            var apiKey = apiKeys.ResolvedTmdbApiKey;
+            if (!AppSettings.IsValidTmdbKey(apiKey) || string.IsNullOrWhiteSpace(items))
+                return Results.Json(Array.Empty<object>(), jsonSerializerOptions);
+
+            var requested = items.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(s =>
+                {
+                    var parts = s.Split(':', 2);
+                    var isTv = parts.Length == 2 && parts[0].Equals("t", StringComparison.OrdinalIgnoreCase);
+                    var idText = parts.Length == 2 ? parts[1] : parts[0];
+                    return (IsTv: isTv, Id: int.TryParse(idText, out var v) ? v : 0);
+                })
+                .Where(x => x.Id > 0)
+                .Distinct()
+                .Take(80)
+                .ToList();
+
+            using var gate = new SemaphoreSlim(6);
+            async Task<object> FetchOneAsync((bool IsTv, int Id) item)
+            {
+                var mediaType = item.IsTv ? "Series" : "Movie";
+                var cacheKey = $"stream:title-preview:{(item.IsTv ? "tv" : "movie")}:{item.Id}";
+                if (memoryCache.TryGetValue(cacheKey, out string? cachedJson) && cachedJson != null)
+                    return JsonSerializer.Deserialize<JsonElement>(cachedJson);
+
+                await gate.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    var http = httpFactory.CreateClient();
+                    http.DefaultRequestHeaders.UserAgent.ParseAdd("Pitflix/1.0");
+                    var url = $"https://api.themoviedb.org/3/{(item.IsTv ? "tv" : "movie")}/{item.Id}?api_key={Uri.EscapeDataString(apiKey!)}&language=en-US";
+                    var json = await http.GetStringAsync(new Uri(url), ct).ConfigureAwait(false);
+                    using var doc = JsonDocument.Parse(json);
+                    var root = doc.RootElement;
+                    string? Str(string name) =>
+                        root.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+                    var title = Str(item.IsTv ? "name" : "title");
+                    var poster = Str("poster_path");
+                    var date = Str(item.IsTv ? "first_air_date" : "release_date");
+                    var vote = root.TryGetProperty("vote_average", out var va) && va.TryGetDouble(out var vd) ? vd : 0;
+                    var result = new
+                    {
+                        tmdbId = item.Id,
+                        mediaType,
+                        title,
+                        posterUrl = string.IsNullOrEmpty(poster) ? null : $"https://image.tmdb.org/t/p/w342{poster}",
+                        releaseDate = string.IsNullOrEmpty(date) ? null : date,
+                        year = date is { Length: >= 4 } ? date[..4] : null,
+                        voteAverage = vote,
+                    };
+                    var serialized = JsonSerializer.Serialize(result, jsonSerializerOptions);
+                    memoryCache.Set(cacheKey, serialized, TimeSpan.FromHours(24));
+                    return result;
+                }
+                catch
+                {
+                    // Unknown/unreleased id or TMDB hiccup — keep the slot so the order stays intact.
+                    return new { tmdbId = item.Id, mediaType, title = (string?)null, posterUrl = (string?)null,
+                        releaseDate = (string?)null, year = (string?)null, voteAverage = 0.0 };
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            }
+
+            var fetched = await Task.WhenAll(requested.Select(FetchOneAsync)).ConfigureAwait(false);
+            httpContext.Response.Headers["Cache-Control"] = "public,max-age=3600";
+            return Results.Json(fetched, jsonSerializerOptions);
+        });
+
         // —— Collection tile previews for the online-stream "Collections" row ——
         // Returns {id, name, posterUrl} for each requested TMDB collection id, so the
         // frontend can render a curated row of franchise tiles (Harry Potter, Star Wars, …)

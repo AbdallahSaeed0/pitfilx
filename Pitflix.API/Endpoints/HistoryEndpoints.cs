@@ -53,9 +53,19 @@ public static class HistoryEndpoints
         {
             var cap = Math.Clamp(limit, 1, 200);
             var list = (await repo.GetRecentHistoryAsync(cap, includeSuppressed, ct).ConfigureAwait(false)).ToList();
-            var tmdb = lite ? null : tmdbClientFactory.Create();
+            // Everything below is optional decoration (artwork, library ids). It must never fail the
+            // whole Continue Watching list: on a cold launch one TMDB lookup timing out used to turn
+            // this into a 500, and Home fell back to the "Up Next" hero until a manual refresh.
+            TmdbClient? tmdb = null;
+            if (!lite)
+            {
+                try { tmdb = tmdbClientFactory.Create(); }
+                catch { /* no TMDB — local artwork only */ }
+            }
             foreach (var h in lite ? Enumerable.Empty<WatchHistory>() : list)
             {
+              try
+              {
                 if (string.IsNullOrWhiteSpace(h.PosterLocalPath) ||
                     string.IsNullOrWhiteSpace(ImageUrls.ToImageUrl(h.PosterLocalPath)))
                 {
@@ -86,6 +96,7 @@ public static class HistoryEndpoints
                 if (tmdb != null &&
                     string.IsNullOrWhiteSpace(ImageUrls.ToImageUrl(h.PosterLocalPath)) &&
                     string.IsNullOrWhiteSpace(h.PosterRemoteUrl))
+                try
                 {
                     var tid = await repo.TryGetTmdbIdForHistoryPlaybackAsync(h.FilePath, h.MediaType, h.Title, ct)
                         .ConfigureAwait(false);
@@ -106,6 +117,10 @@ public static class HistoryEndpoints
                         if (!string.IsNullOrEmpty(posterPath))
                             h.PosterRemoteUrl = $"https://image.tmdb.org/t/p/w342{posterPath}";
                     }
+                }
+                catch (Exception) when (!ct.IsCancellationRequested)
+                {
+                    /* TMDB unreachable/slow — keep the row, just without a remote poster */
                 }
 
                 if (string.Equals(h.MediaType, "Series", StringComparison.OrdinalIgnoreCase))
@@ -131,6 +146,11 @@ public static class HistoryEndpoints
                     .ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(backdropPath))
                     h.BackdropLocalPath = backdropPath;
+              }
+              catch (Exception) when (!ct.IsCancellationRequested)
+              {
+                  /* keep the row with whatever was filled in so far */
+              }
             }
 
             return Results.Json(list.Select(ImageUrls.MapWatchHistory).ToList(), jsonSerializerOptions);
@@ -275,6 +295,99 @@ public static class HistoryEndpoints
             var mt = string.IsNullOrWhiteSpace(mediaType) ? "Movie" : mediaType!;
             var set = await repo.GetWatchedTmdbIdsAsync(mt, ct).ConfigureAwait(false);
             return Results.Json(set.Order().ToArray(), jsonSerializerOptions);
+        });
+
+        // —— Rewatch runs for watch guides ——
+        // A run is just a start date stored per guide; a title counts as rewatched when it has any
+        // completed watch on/after that date (real playback included), or a "Rewatched" tick.
+        static string RewatchKey(string guideId) => $"WatchGuideRewatchStart:{guideId.Trim()}";
+
+        app.MapGet("/api/watch-guides/{guideId}/rewatch", async (string guideId, LibraryRepository repo, CancellationToken ct) =>
+        {
+            // All-time "how many times rewatched" per title — shown on each row, run or no run.
+            var (movieCounts, seriesCounts) = await repo.GetRewatchCountsAsync(ct).ConfigureAwait(false);
+            var raw = await repo.GetSettingAsync(RewatchKey(guideId), ct).ConfigureAwait(false);
+            if (!DateTime.TryParse(raw, null, System.Globalization.DateTimeStyles.RoundtripKind, out var since))
+                return Results.Json(new { active = false, movieCounts, seriesCounts }, jsonSerializerOptions);
+            since = since.ToUniversalTime();
+            var movies = await repo.GetTmdbIdsWatchedSinceAsync("Movie", since, ct).ConfigureAwait(false);
+            var series = await repo.GetTmdbIdsWatchedSinceAsync("Series", since, ct).ConfigureAwait(false);
+            return Results.Json(new
+            {
+                active = true,
+                startedAt = since,
+                movieIds = movies.Order().ToArray(),
+                seriesIds = series.Order().ToArray(),
+                movieCounts,
+                seriesCounts,
+            }, jsonSerializerOptions);
+        });
+
+        app.MapPost("/api/watch-guides/{guideId}/rewatch/start", async (string guideId, LibraryRepository repo, CancellationToken ct) =>
+        {
+            var key = RewatchKey(guideId);
+            var existing = await repo.GetSettingAsync(key, ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(existing))
+                await repo.SaveSettingAsync(key, DateTime.UtcNow.ToString("O"), ct).ConfigureAwait(false);
+            return Results.Json(new { success = true }, jsonSerializerOptions);
+        });
+
+        // Ends the run (forgets the start date). The rewatch ticks stay in history — they were real watches.
+        app.MapPost("/api/watch-guides/{guideId}/rewatch/end", async (string guideId, LibraryRepository repo, CancellationToken ct) =>
+        {
+            await repo.SaveSettingAsync(RewatchKey(guideId), "", ct).ConfigureAwait(false);
+            return Results.Json(new { success = true }, jsonSerializerOptions);
+        });
+
+        app.MapPost("/api/watch-guides/{guideId}/rewatch/toggle", async (string guideId, RewatchToggleBody body,
+            LibraryRepository repo, Microsoft.Extensions.Caching.Memory.IMemoryCache memoryCache, CancellationToken ct) =>
+        {
+            if (body.TmdbId <= 0)
+                return Results.Json(new { success = false, error = "tmdbId is required." }, jsonSerializerOptions, statusCode: 400);
+            var key = RewatchKey(guideId);
+            var raw = await repo.GetSettingAsync(key, ct).ConfigureAwait(false);
+            if (!DateTime.TryParse(raw, null, System.Globalization.DateTimeStyles.RoundtripKind, out var since))
+            {
+                // First tick starts the run.
+                since = DateTime.UtcNow;
+                await repo.SaveSettingAsync(key, since.ToString("O"), ct).ConfigureAwait(false);
+            }
+            since = since.ToUniversalTime();
+            var mediaType = body.MediaType ?? "Movie";
+            if (body.Rewatched)
+                await repo.RecordRewatchAsync(body.TmdbId, mediaType, body.Title ?? "", body.PosterUrl?.Trim(), ct).ConfigureAwait(false);
+            else
+                await repo.RemoveRewatchesSinceAsync(body.TmdbId, mediaType, since, ct).ConfigureAwait(false);
+            HomeEndpoints.InvalidateHomeCaches(memoryCache);
+            return Results.Json(new { success = true }, jsonSerializerOptions);
+        });
+
+        // —— Skipped titles per watch guide ——
+        // Stored as a JSON array of entry keys ("Movie:1726:0", "Series:84958:2" — season 0 = whole title)
+        // so a skipped show season doesn't skip the other seasons.
+        static string SkipKey(string guideId) => $"WatchGuideSkips:{guideId.Trim()}";
+
+        async Task<List<string>> ReadSkipsAsync(LibraryRepository repo, string guideId, CancellationToken ct)
+        {
+            var raw = await repo.GetSettingAsync(SkipKey(guideId), ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(raw)) return new List<string>();
+            try { return JsonSerializer.Deserialize<List<string>>(raw) ?? new List<string>(); }
+            catch { return new List<string>(); }
+        }
+
+        app.MapGet("/api/watch-guides/{guideId}/skips", async (string guideId, LibraryRepository repo, CancellationToken ct) =>
+            Results.Json(await ReadSkipsAsync(repo, guideId, ct).ConfigureAwait(false), jsonSerializerOptions));
+
+        app.MapPost("/api/watch-guides/{guideId}/skips/toggle", async (string guideId, SkipToggleBody body,
+            LibraryRepository repo, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(body.Key) || body.Key.Length > 64)
+                return Results.Json(new { success = false, error = "key is required." }, jsonSerializerOptions, statusCode: 400);
+            var skips = await ReadSkipsAsync(repo, guideId, ct).ConfigureAwait(false);
+            skips.RemoveAll(k => string.Equals(k, body.Key, StringComparison.Ordinal));
+            if (body.Skipped) skips.Add(body.Key);
+            await repo.SaveSettingAsync(SkipKey(guideId), JsonSerializer.Serialize(skips), ct).ConfigureAwait(false);
+            return Results.Json(skips, jsonSerializerOptions);
         });
 
         app.MapPost("/api/history/re-enrich", async (LibraryRepository repo, CancellationToken ct) =>

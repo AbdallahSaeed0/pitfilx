@@ -26,6 +26,7 @@
         "closable": true,
         "decorations": false,
         "transparent": true,
+        "visible": false,
         "center": true,
         "dragDropEnabled": false
       }

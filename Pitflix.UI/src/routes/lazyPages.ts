@@ -51,6 +51,9 @@ export const KeywordBrowsePage = lazyPage(() => import("../pages/KeywordBrowsePa
 export const StreamingCollectionPage = lazyPage(() =>
   import("../pages/StreamingCollectionPage").then((m) => ({ default: m.StreamingCollectionPage })),
 );
+export const StreamWatchGuidePage = lazyPage(() =>
+  import("../pages/StreamWatchGuidePage").then((m) => ({ default: m.StreamWatchGuidePage })),
+);
 export const StreamStudioPage = lazyPage(() =>
   import("../pages/StreamStudioPage").then((m) => ({ default: m.StreamStudioPage })),
 );

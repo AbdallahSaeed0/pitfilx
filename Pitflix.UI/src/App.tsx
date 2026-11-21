@@ -60,6 +60,7 @@ import {
   StreamGenrePage,
   StreamSeasonPage,
   StreamStudioPage,
+  StreamWatchGuidePage,
   TrailersPage,
   TvTimeReviewPage,
   UnmatchedPage,
@@ -203,6 +204,7 @@ function AppRoutes() {
           <Route path="browse/decade/:decade" element={<DecadeBrowsePage />} />
           <Route path="browse/keyword/:keyword" element={<KeywordBrowsePage />} />
           <Route path="stream-collection" element={<StreamingCollectionPage />} />
+          <Route path="stream-guide/:guideId" element={<StreamWatchGuidePage />} />
           <Route path="stream-studio" element={<StreamStudioPage />} />
           <Route path="stream-genre" element={<StreamGenrePage />} />
           <Route path="categories" element={<AllCategoriesPage />} />
@@ -229,7 +231,7 @@ function App() {
     );
   }
 
-  const { data, isLoading, isError } = useQuery({
+  const { data, isLoading, isFetching, refetch } = useQuery({
     queryKey: ["settings"],
     queryFn: getSettings,
     staleTime: 120_000,
@@ -240,19 +242,35 @@ function App() {
     // against that: it jumps from the 1s retry straight to the 3s one, so it almost always missed
     // the ~2.5s window the API becomes reachable in and made the user wait for the 3s mark instead.
     // Poll fast and constantly so the app connects within ~200ms of the API actually being ready.
+    // Requests now wait for the sidecar before being sent (waitForApiReady in api/client.ts), so
+    // these retries only cover a slow first response after the port opens.
     retry: 25,
     retryDelay: 200,
+    // If it still failed, keep trying in the background so the error screen below recovers by
+    // itself once the API is up, instead of needing a manual refresh.
+    refetchInterval: (query) => (query.state.status === "error" ? 3_000 : false),
   });
 
   if (isLoading && !data) return <BootShell />;
 
-  if (isError || !data)
+  // Only when there's nothing to show. With settings restored from the last session, a failed
+  // background refetch must not replace the whole working app with this screen.
+  if (!data)
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-2 bg-pitflix-bg px-6 text-center">
         <p className="text-sm font-medium text-white">Could not reach Pitflix</p>
         <p className="max-w-sm text-xs text-pitflix-subtle">
           Start the API (desktop app starts it automatically) or check your connection on port 5280.
+          Retrying automatically…
         </p>
+        <button
+          type="button"
+          onClick={() => void refetch()}
+          disabled={isFetching}
+          className="mt-2 rounded-md bg-white/10 px-4 py-1.5 text-xs font-medium text-white hover:bg-white/20 disabled:opacity-50"
+        >
+          {isFetching ? "Connecting…" : "Retry now"}
+        </button>
       </div>
     );
 

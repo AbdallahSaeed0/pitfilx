@@ -108,6 +108,19 @@ app.MapPost("/api/library/movies/{id:int}/relocate", async (int id, RelocatePath
     return Results.Json(new { success = ok, error = err }, jsonSerializerOptions);
 });
 
+/// <summary>Moves a movie's file (or its own folder) to another folder from inside Pitflix — keeps the
+/// match, watch state and history, so nothing has to be re-matched afterwards.</summary>
+app.MapPost("/api/library/movies/{id:int}/move", async (int id, RelocatePathBody body, LibraryRepository repo,
+    Microsoft.Extensions.Caching.Memory.IMemoryCache memoryCache, CancellationToken ct) =>
+{
+    // Not tied to the request's token: once a cross-drive copy starts it must finish, or the DB and
+    // the disk disagree about where the movie is.
+    var r = await repo.MoveMovieToFolderAsync(id, body.Path ?? "", CancellationToken.None).ConfigureAwait(false);
+    if (r.Success)
+        HomeEndpoints.InvalidateHomeCaches(memoryCache);
+    return Results.Json(new { success = r.Success, message = r.Message, folder = r.TargetFolder }, jsonSerializerOptions);
+});
+
 /// <summary>A file matched as a movie is really an episode of a series already in the library.</summary>
 app.MapPost("/api/library/movies/{id:int}/link-to-episode", async (int id, LinkMovieToEpisodeBody body,
     LibraryRepository repo, ITmdbClientFactory tmdbClientFactory,

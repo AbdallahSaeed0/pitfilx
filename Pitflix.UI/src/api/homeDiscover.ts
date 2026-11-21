@@ -134,7 +134,9 @@ function normalizeWatchingRow(raw: Record<string, unknown>): WatchingCurrentlyCa
 }
 
 export const getWatchingCurrently = () =>
-  api.get<WatchingCurrentlyCard[]>("/home/watching-currently").then((r) => {
+  // fresh=1: skip the server's persisted cold-start snapshot (often the pre-watch list after a
+  // restart). The UI already shows its own restored cache while this loads.
+  api.get<WatchingCurrentlyCard[]>("/home/watching-currently", { params: { fresh: true } }).then((r) => {
     const rows = r.data as unknown[];
     return rows.map((row) => normalizeWatchingRow(row as Record<string, unknown>));
   });

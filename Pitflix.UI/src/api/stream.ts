@@ -230,6 +230,24 @@ export const STREAM_COLLECTIONS = [
   { id: 404609, name: "John Wick" },
 ] as const;
 
+export type StreamTitlePreview = {
+  tmdbId: number;
+  mediaType: "Movie" | "Series";
+  title: string | null;
+  posterUrl: string | null;
+  releaseDate: string | null;
+  year: string | null;
+  voteAverage: number;
+};
+
+/** Title/poster/year for a mixed, ordered list of movies and shows (watch guides). Same order back. */
+export function getStreamTitlePreviews(items: { tmdbId: number; mediaType: "Movie" | "Series" }[]) {
+  const param = items.map((i) => `${i.mediaType === "Series" ? "t" : "m"}:${i.tmdbId}`).join(",");
+  return api
+    .get<StreamTitlePreview[]>("/stream/title-previews", { params: { items: param } })
+    .then((r) => r.data);
+}
+
 export type StreamCollectionPreview = { id: number; name: string | null; posterUrl: string | null };
 
 export function getStreamCollectionPreviews(ids: number[]) {

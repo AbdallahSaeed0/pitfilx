@@ -3,9 +3,10 @@ import axios from "axios";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useEffect, useRef, useState, type ComponentType } from "react";
 import { useNavigate } from "react-router-dom";
-import { AlertCircle, FolderInput, FolderSearch, MoreHorizontal, RefreshCw, Search, Trash2, Tv } from "lucide-react";
+import { AlertCircle, FolderInput, FolderOutput, FolderSearch, MoreHorizontal, RefreshCw, Search, Trash2, Tv } from "lucide-react";
 import {
   deleteMediaFromDevice,
+  moveMovieToFolder,
   refreshMovieMetadata,
   refreshShowMetadata,
   relocateMovieFile,
@@ -187,6 +188,31 @@ export function DetailToolbar({
     }
   };
 
+  /** Move the movie to another folder from inside Pitflix, so it never needs re-matching. */
+  const onMoveToFolder = async () => {
+    if (kind !== "movie" || busy !== null) return;
+    const picked = await openDialog({
+      directory: true,
+      multiple: false,
+      title: "Move this movie to…",
+    }).catch(() => null);
+    if (typeof picked !== "string" || !picked) return;
+    const ok = await pitflixConfirm(
+      `Move this movie to:\n${picked}\n\nIf the movie has its own folder, the whole folder moves; otherwise the video and its subtitles. Its match and watch progress are kept. Moving to another drive can take a while.`,
+    );
+    if (!ok) return;
+    setBusy("move");
+    try {
+      const r = await moveMovieToFolder(libraryId, picked);
+      showToast(r.message || (r.success ? "Moved." : "Move failed."));
+      if (r.success) invalidate();
+    } catch {
+      showToast("Could not reach the API.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const onRematchSeriesFromFolder = async () => {
     if (kind !== "series") return;
     const ok = await pitflixConfirm(
@@ -263,6 +289,14 @@ export function DetailToolbar({
     matchActions.push(
       { key: "rematch", label: "Re-match file", icon: RefreshCw, spinning: busy === "rematch", onClick: () => void onRematchFromFile() },
       { key: "pick", label: "Pick correct title…", icon: Search, onClick: () => setPickTarget({ kind: "movie", libraryId }) },
+      {
+        key: "move",
+        label: busy === "move" ? "Moving…" : "Move to folder…",
+        icon: FolderOutput,
+        spinning: busy === "move",
+        title: "Move this movie to another folder from here — keeps its match and watch progress (no re-matching)",
+        onClick: () => void onMoveToFolder(),
+      },
       {
         key: "relocate",
         label: "Relocate file…",

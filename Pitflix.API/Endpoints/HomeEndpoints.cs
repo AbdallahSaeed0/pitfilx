@@ -60,6 +60,31 @@ public static class HomeEndpoints
 
     private const string HomeWatchingCurrentlySettingKey = "Cache_HomeWatchingCurrently";
 
+    private static readonly object WatchingRefreshLock = new();
+    private static Task<List<WatchingCurrentlyApiRow>>? _watchingRefreshInFlight;
+
+    /// <summary>Starts a background Up Next recompute, or joins the one already running, so a snapshot
+    /// response and a <c>?fresh=1</c> request arriving together don't compute it twice.</summary>
+    private static Task<List<WatchingCurrentlyApiRow>> StartOrJoinWatchingRefresh(IServiceProvider services,
+        IMemoryCache memoryCache, JsonSerializerOptions jsonSerializerOptions)
+    {
+        lock (WatchingRefreshLock)
+        {
+            if (_watchingRefreshInFlight is { IsCompleted: false } running)
+                return running;
+            _watchingRefreshInFlight = Task.Run(async () =>
+            {
+                // Own scope/DbContext — must not borrow a request's scoped repo.
+                await using var bgScope = services.CreateAsyncScope();
+                var bgRepo = bgScope.ServiceProvider.GetRequiredService<LibraryRepository>();
+                var bgTmdbFactory = bgScope.ServiceProvider.GetRequiredService<ITmdbClientFactory>();
+                return await RefreshWatchingCurrentlyAsync(bgRepo, bgTmdbFactory, memoryCache, jsonSerializerOptions,
+                    CancellationToken.None).ConfigureAwait(false);
+            });
+            return _watchingRefreshInFlight;
+        }
+    }
+
     /// <summary>Recomputes Up Next, updates the in-memory cache, and persists a snapshot for the next
     /// cold start. Shared by the synchronous first-run path and the background refresh.</summary>
     private static async Task<List<WatchingCurrentlyApiRow>> RefreshWatchingCurrentlyAsync(LibraryRepository repo,
@@ -564,11 +589,23 @@ public static class HomeEndpoints
 });
 
         app.MapGet("/api/home/watching-currently", async (LibraryRepository repo, ITmdbClientFactory tmdbClientFactory,
-            IMemoryCache memoryCache, IServiceProvider services, CancellationToken ct) =>
+            IMemoryCache memoryCache, IServiceProvider services, CancellationToken ct, bool fresh = false) =>
 {
     const string cacheKey = "home:watching-currently";
     if (memoryCache.TryGetValue(cacheKey, out object? cachedList))
         return Results.Json(cachedList, jsonSerializerOptions);
+
+    // `fresh=1` (the desktop UI): never answer with the persisted snapshot. That snapshot is only
+    // rewritten when this endpoint recomputes, so after watching something and closing the app it's
+    // still the pre-watch list — and the UI kept showing it until a manual refresh, because nothing
+    // told it the background refresh below had finished. The UI already paints instantly from its
+    // own restored query cache, so it can afford to wait for the real list here.
+    if (fresh)
+    {
+        var freshList = await StartOrJoinWatchingRefresh(services, memoryCache, jsonSerializerOptions)
+            .WaitAsync(ct).ConfigureAwait(false);
+        return Results.Json(freshList, jsonSerializerOptions);
+    }
 
     // No fresh in-memory cache — either the API just (re)started or the 3-minute TTL lapsed. The TMDB
     // fallback lookups inside GetCurrentlyWatchingSeriesAsync (one show whose library episodes are all
@@ -586,21 +623,10 @@ public static class HomeEndpoints
 
     if (snapshot != null)
     {
-        // Short TTL: a real refresh is already in flight and will overwrite this shortly.
-        memoryCache.Set(cacheKey, snapshot, TimeSpan.FromSeconds(20));
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                // Own scope/DbContext — the request's `repo` is disposed once this response returns.
-                await using var bgScope = services.CreateAsyncScope();
-                var bgRepo = bgScope.ServiceProvider.GetRequiredService<LibraryRepository>();
-                var bgTmdbFactory = bgScope.ServiceProvider.GetRequiredService<ITmdbClientFactory>();
-                await RefreshWatchingCurrentlyAsync(bgRepo, bgTmdbFactory, memoryCache, jsonSerializerOptions,
-                    CancellationToken.None).ConfigureAwait(false);
-            }
-            catch { /* best-effort */ }
-        });
+        // Not put in the memory cache: a `fresh=1` request right behind this one must not be handed
+        // the snapshot back. The refresh writes the real list to the cache when it lands.
+        _ = StartOrJoinWatchingRefresh(services, memoryCache, jsonSerializerOptions)
+            .ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
         return Results.Json(snapshot, jsonSerializerOptions);
     }
 

@@ -42,7 +42,7 @@ export function DecadeBrowsePage() {
   return (
     <div className="pb-12">
       {/* Hero banner */}
-      <div className="relative -mx-4 mb-8 h-[220px] overflow-hidden rounded-2xl sm:-mx-6 md:-mx-8 md:h-[280px]">
+      <div className="relative -mx-6 -mt-12 mb-8 h-[220px] overflow-hidden rounded-2xl md:h-[280px]">
         {heroBackdrop ? (
           <img
             src={heroBackdrop}

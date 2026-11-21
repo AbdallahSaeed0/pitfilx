@@ -74,7 +74,7 @@ export function GenreBrowsePage() {
       {/* Hero banner — -mt-12 cancels MainLayout's shared top padding so the backdrop bleeds
          right up to the window chrome instead of leaving a blank gap above it (matches
          MovieDetailPage's hero treatment). */}
-      <div className="relative -mx-4 -mt-12 mb-8 h-[220px] overflow-hidden sm:-mx-6 md:-mx-8 md:h-[280px] rounded-2xl">
+      <div className="relative -mx-6 -mt-12 mb-8 h-[220px] overflow-hidden md:h-[280px] rounded-2xl">
         {heroBackdrop ? (
           <img
             src={heroBackdrop}

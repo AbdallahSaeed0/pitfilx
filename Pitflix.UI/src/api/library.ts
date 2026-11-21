@@ -83,6 +83,19 @@ export const relocateMovieFile = (libraryId: number, path: string) =>
     .post<{ success: boolean; error?: string }>(`/library/movies/${libraryId}/relocate`, { path })
     .then((r) => r.data);
 
+/**
+ * Moves a movie's file — or its whole folder, when the movie has one to itself — into `folder`,
+ * keeping its match and watch state. No timeout: a move across drives copies the whole file.
+ */
+export const moveMovieToFolder = (libraryId: number, folder: string) =>
+  api
+    .post<{ success: boolean; message: string; folder?: string | null }>(
+      `/library/movies/${libraryId}/move`,
+      { path: folder },
+      { timeout: 0 },
+    )
+    .then((r) => r.data);
+
 /** Points a series at the folder it was moved to; episodes are re-found by path or SxxExx. */
 export const relocateSeriesFolder = (libraryId: number, path: string) =>
   api

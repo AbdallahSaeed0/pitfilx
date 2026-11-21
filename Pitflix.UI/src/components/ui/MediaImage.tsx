@@ -36,6 +36,33 @@ function withRetryParam(url: string, attempt: number): string {
   return `${url}${url.includes("?") ? "&" : "?"}_r=${attempt}`;
 }
 
+/**
+ * Requests an image no bigger than it's shown. A decoded image costs width×height×4 bytes of memory
+ * whatever its display size, and Home alone showed ~170 images — w342 posters in 158 px cells and
+ * 480×360 YouTube thumbs in 198 px cards (~115 MB decoded vs ~19 MB needed). Only ever downsizes;
+ * if the smaller variant fails, MediaImage falls back to the original URL.
+ */
+export function fitImageUrl(url: string, cssWidth: number): string {
+  if (!url || cssWidth <= 0) return url;
+  const need = Math.ceil(cssWidth * (window.devicePixelRatio || 1));
+  // TMDB posters (w342 / w500 are the poster sizes our APIs hand out; backdrops use w780+ and are left alone).
+  const tmdb = url.match(/^(https:\/\/image\.tmdb\.org\/t\/p\/)w(342|500)(\/.+)$/);
+  if (tmdb) {
+    const current = Number(tmdb[2]);
+    const pick = [154, 185, 342].find((w) => w >= need);
+    return pick && pick < current ? `${tmdb[1]}w${pick}${tmdb[3]}` : url;
+  }
+  // YouTube: hqdefault is 480×360 with black bars; mqdefault is 320×180, the card's own 16:9 shape.
+  if (/^https:\/\/img\.youtube\.com\/vi\/[^/]+\/hqdefault\.jpg$/.test(url) && need <= 320) {
+    return url.replace(/hqdefault\.jpg$/, "mqdefault.jpg");
+  }
+  // Our own API's cached images support ?w= (ImageThumbnailService, up to 640).
+  if (/^https?:\/\/(127\.0\.0\.1|localhost):\d+\/images\//.test(url) && !/[?&]w=/.test(url) && need <= 640) {
+    return `${url}${url.includes("?") ? "&" : "?"}w=${need}`;
+  }
+  return url;
+}
+
 export function MediaImage({
   src,
   fallbackSrc,
@@ -49,16 +76,27 @@ export function MediaImage({
   const [loaded, setLoaded] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const imgRef = useRef<HTMLImageElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  /** Rendered width of the wrapper (null until measured) — picks the image size to request. */
+  const [cssWidth, setCssWidth] = useState<number | null>(null);
+  /** The right-sized variant failed — use the original URL instead. */
+  const [fitFailed, setFitFailed] = useState(false);
 
   useEffect(() => {
     setPhase("primary");
     setLoaded(false);
     setAttempt(0);
+    setFitFailed(false);
   }, [src, fallbackSrc]);
+
+  useLayoutEffect(() => {
+    setCssWidth(wrapRef.current?.clientWidth ?? 0);
+  }, [src]);
 
   const primary = src?.trim() || "";
   const backup = fallbackSrc?.trim() || "";
-  const displaySrc = withRetryParam(phase === "primary" ? primary : backup, attempt);
+  const fittedPrimary = !fitFailed && cssWidth ? fitImageUrl(primary, cssWidth) : primary;
+  const displaySrc = withRetryParam(phase === "primary" ? fittedPrimary : backup, attempt);
   const dead = phase === "dead" || !displaySrc;
 
   /** No URL at all — show initials placeholder (must not return before hooks below). */
@@ -120,11 +158,12 @@ export function MediaImage({
   }
 
   return (
-    <div className={cn("relative overflow-hidden", className)}>
+    <div ref={wrapRef} className={cn("relative overflow-hidden", className)}>
       {/* Shimmering placeholder holding the image's exact footprint. The old blurred-dark version
           was indistinguishable from an empty tile once a card's own overlay sat on top of it. */}
       {!loaded ? <div className="pitflix-skeleton absolute inset-0 z-10 rounded-[inherit]" /> : null}
-      <img
+      {/* Wait one layout pass for the width so the right size is requested first time. */}
+      {cssWidth === null ? null : <img
         ref={imgRef}
         key={displaySrc}
         src={displaySrc}
@@ -141,14 +180,17 @@ export function MediaImage({
         decoding="async"
         onLoad={() => setLoaded(true)}
         onError={() => {
-          if (phase === "primary" && backup) {
+          if (phase === "primary" && !fitFailed && fittedPrimary !== primary) {
+            setFitFailed(true); // smaller variant missing — try the original before giving up
+            setLoaded(false);
+          } else if (phase === "primary" && backup) {
             setPhase("fallback");
             setLoaded(false);
           } else {
             setPhase("dead");
           }
         }}
-      />
+      />}
     </div>
   );
 }

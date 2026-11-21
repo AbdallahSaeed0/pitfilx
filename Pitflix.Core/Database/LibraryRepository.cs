@@ -2253,6 +2253,94 @@ public sealed class LibraryRepository
     /// <summary>Distinct TMDB ids with at least one completed watch entry for the given media type —
     /// backs the "Watched" badge on streaming/browse-mode cards, which have no local library match to
     /// key off of.</summary>
+    /// <summary>Source tag for watches recorded with the "Rewatched" button (watch guides).</summary>
+    public const string RewatchSource = "rewatch";
+
+    /// <summary>TMDB ids of this media type with a completed watch at or after <paramref name="sinceUtc"/> —
+    /// any watch counts (a real playback, a mark-watched, or a "Rewatched" tick).</summary>
+    public async Task<HashSet<int>> GetTmdbIdsWatchedSinceAsync(string mediaType, DateTime sinceUtc,
+        CancellationToken cancellationToken = default)
+    {
+        var mtNorm = string.Equals(mediaType, "Series", StringComparison.OrdinalIgnoreCase) ? "Series" : "Movie";
+        var ids = await _db.WatchHistories.AsNoTracking()
+            .Where(h => h.MediaType == mtNorm && h.TmdbId != null && h.IsCompleted && h.OpenedAt >= sinceUtc)
+            .Select(h => h.TmdbId!.Value)
+            .Distinct()
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        return ids.ToHashSet();
+    }
+
+    /// <summary>Records one more completed watch of a title, dated now (a rewatch). Unlike
+    /// <see cref="RecordUnifiedWatchAsync"/> it never skips because the title was already watched.</summary>
+    public async Task RecordRewatchAsync(int tmdbId, string mediaType, string title, string? posterUrl,
+        CancellationToken ct = default)
+    {
+        var mtNorm = string.Equals(mediaType, "Series", StringComparison.OrdinalIgnoreCase) ? "Series" : "Movie";
+        _db.WatchHistories.Add(new WatchHistory
+        {
+            FilePath = "",
+            Title = title,
+            MediaType = mtNorm,
+            OpenedAt = DateTime.UtcNow,
+            IsCompleted = true,
+            IsStopFinalized = true,
+            TmdbId = tmdbId,
+            Source = RewatchSource,
+            PosterUrl = posterUrl,
+            SuppressContinueWatching = true,
+        });
+        // A movie in the library keeps its rewatch count on the Movie row (shown on its page, synced to
+        // mobile) — keep that one number in step instead of a second, competing count.
+        if (mtNorm == "Movie")
+        {
+            var movies = await _db.Movies.Where(m => m.TmdbId == tmdbId).ToListAsync(ct).ConfigureAwait(false);
+            foreach (var m in movies) m.RewatchCount++;
+        }
+        await _db.SaveChangesAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>How many times each title was rewatched, keyed by TMDB id: a library movie's own
+    /// <see cref="Movie.RewatchCount"/> (which "Rewatched" ticks raise), otherwise the number of ticks.</summary>
+    public async Task<(Dictionary<int, int> Movies, Dictionary<int, int> Series)> GetRewatchCountsAsync(
+        CancellationToken ct = default)
+    {
+        var ticks = await _db.WatchHistories.AsNoTracking()
+            .Where(h => h.Source == RewatchSource && h.TmdbId != null)
+            .GroupBy(h => new { h.MediaType, Id = h.TmdbId!.Value })
+            .Select(g => new { g.Key.MediaType, g.Key.Id, Count = g.Count() })
+            .ToListAsync(ct).ConfigureAwait(false);
+        var movies = ticks.Where(t => t.MediaType == "Movie").ToDictionary(t => t.Id, t => t.Count);
+        var series = ticks.Where(t => t.MediaType == "Series").ToDictionary(t => t.Id, t => t.Count);
+
+        var library = await _db.Movies.AsNoTracking()
+            .Where(m => m.RewatchCount > 0)
+            .Select(m => new { m.TmdbId, m.RewatchCount })
+            .ToListAsync(ct).ConfigureAwait(false);
+        foreach (var m in library)
+            movies[m.TmdbId] = Math.Max(movies.GetValueOrDefault(m.TmdbId), m.RewatchCount);
+        return (movies, series);
+    }
+
+    /// <summary>Undoes <see cref="RecordRewatchAsync"/>: removes only "Rewatched" ticks since
+    /// <paramref name="sinceUtc"/>. The original watch history is never touched.</summary>
+    public async Task<int> RemoveRewatchesSinceAsync(int tmdbId, string mediaType, DateTime sinceUtc,
+        CancellationToken ct = default)
+    {
+        var mtNorm = string.Equals(mediaType, "Series", StringComparison.OrdinalIgnoreCase) ? "Series" : "Movie";
+        var rows = await _db.WatchHistories
+            .Where(h => h.TmdbId == tmdbId && h.MediaType == mtNorm && h.Source == RewatchSource && h.OpenedAt >= sinceUtc)
+            .ToListAsync(ct).ConfigureAwait(false);
+        if (rows.Count == 0) return 0;
+        _db.WatchHistories.RemoveRange(rows);
+        if (mtNorm == "Movie")
+        {
+            var movies = await _db.Movies.Where(m => m.TmdbId == tmdbId).ToListAsync(ct).ConfigureAwait(false);
+            foreach (var m in movies) m.RewatchCount = Math.Max(0, m.RewatchCount - rows.Count);
+        }
+        await _db.SaveChangesAsync(ct).ConfigureAwait(false);
+        return rows.Count;
+    }
+
     public async Task<HashSet<int>> GetWatchedTmdbIdsAsync(string mediaType, CancellationToken cancellationToken = default)
     {
         var mtNorm = string.Equals(mediaType, "Series", StringComparison.OrdinalIgnoreCase) ? "Series" : "Movie";
@@ -4854,11 +4942,173 @@ public sealed class LibraryRepository
         }
 
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        // WatchHistory/ScanLog are keyed by path — without this the moved movie dropped out of
+        // Continue Watching and the next scan saw its file as new.
+        await MoveFilePathReferencesAsync(originalPath, destPath, cancellationToken).ConfigureAwait(false);
 
         var message = movedSiblings > 0
             ? $"Moved the video and {movedSiblings} subtitle file(s) into \"{folderName}\"."
             : $"Moved the video into \"{folderName}\".";
         return new WrapResult(true, message, 1, targetDir);
+    }
+
+    /// <summary>
+    /// Physically moves a movie to another folder from inside Pitflix, so it never has to be matched
+    /// again: the library row, watch history and scan log all follow the file (same TMDB match,
+    /// artwork, lists, watch state).
+    /// <para>If the movie sits alone in its own folder (no other library movie or episode there), that
+    /// whole folder moves — extras, subtitles, artwork and all. Otherwise only the video and the files
+    /// sharing its name (subtitles, .nfo) move.</para>
+    /// </summary>
+    public async Task<WrapResult> MoveMovieToFolderAsync(int movieId, string destinationFolder,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(destinationFolder))
+            return new WrapResult(false, "No folder chosen.", 0, null);
+        destinationFolder = Path.GetFullPath(destinationFolder.Trim());
+        if (!Directory.Exists(destinationFolder))
+            return new WrapResult(false, "That folder doesn't exist.", 0, null);
+
+        var movie = await _db.Movies.FirstOrDefaultAsync(m => m.Id == movieId, cancellationToken)
+            .ConfigureAwait(false);
+        if (movie == null)
+            return new WrapResult(false, "Movie not found.", 0, null);
+        if (string.IsNullOrWhiteSpace(movie.FilePath) || !File.Exists(movie.FilePath))
+            return new WrapResult(false, "This movie's video file wasn't found — use Relocate file… first.", 0, null);
+
+        var originalPath = Path.GetFullPath(movie.FilePath);
+        var currentDir = Path.GetDirectoryName(originalPath) ?? "";
+        if (currentDir.Length == 0)
+            return new WrapResult(false, "Could not resolve this movie's folder.", 0, null);
+        if (PathsEqual(currentDir, destinationFolder))
+            return new WrapResult(false, "The movie is already in that folder.", 0, destinationFolder);
+
+        // Alone in its own folder? Then the folder itself is "the movie" and moves as a unit.
+        var dirPrefix = currentDir.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var sharesFolder =
+            await _db.Movies.AsNoTracking()
+                .AnyAsync(m => m.Id != movieId && EF.Functions.Like(m.FilePath, dirPrefix + "%"), cancellationToken)
+                .ConfigureAwait(false)
+            || await _db.Episodes.AsNoTracking()
+                .AnyAsync(e => EF.Functions.Like(e.FilePath, dirPrefix + "%"), cancellationToken)
+                .ConfigureAwait(false);
+        var isDriveRoot = string.Equals(Path.GetPathRoot(currentDir)?.TrimEnd('\\'), currentDir.TrimEnd('\\'),
+            StringComparison.OrdinalIgnoreCase);
+        var moveWholeFolder = !sharesFolder && !isDriveRoot;
+
+        if (moveWholeFolder &&
+            (PathsEqual(destinationFolder, currentDir) ||
+             destinationFolder.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase)))
+            return new WrapResult(false, "Can't move the movie's folder into itself.", 0, null);
+
+        string newFilePath;
+        string message;
+        if (moveWholeFolder)
+        {
+            var folderName = Path.GetFileName(currentDir.TrimEnd(Path.DirectorySeparatorChar));
+            var targetDir = Path.Combine(destinationFolder, folderName);
+            if (Directory.Exists(targetDir) || File.Exists(targetDir))
+                return new WrapResult(false, $"\"{folderName}\" already exists in that folder.", 0, null);
+            try
+            {
+                MoveDirectoryAcrossVolumes(currentDir, targetDir);
+            }
+            catch (Exception ex)
+            {
+                return new WrapResult(false, $"Couldn't move the folder: {ex.Message}", 0, null);
+            }
+            newFilePath = Path.Combine(targetDir, Path.GetRelativePath(currentDir, originalPath));
+            message = $"Moved the folder \"{folderName}\".";
+
+            // Artwork saved inside the movie's own folder moved with it.
+            string? Rebase(string? p) =>
+                !string.IsNullOrEmpty(p) && p.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase)
+                    ? Path.Combine(targetDir, p[dirPrefix.Length..])
+                    : p;
+            movie.PosterLocalPath = Rebase(movie.PosterLocalPath);
+            movie.BackdropLocalPath = Rebase(movie.BackdropLocalPath);
+            movie.SelectedPosterPath = Rebase(movie.SelectedPosterPath);
+            movie.SelectedBackdropPath = Rebase(movie.SelectedBackdropPath);
+        }
+        else
+        {
+            var fileName = Path.GetFileName(originalPath);
+            newFilePath = Path.Combine(destinationFolder, fileName);
+            if (File.Exists(newFilePath))
+                return new WrapResult(false, $"\"{fileName}\" already exists in that folder.", 0, null);
+
+            var stem = Path.GetFileNameWithoutExtension(originalPath);
+            var siblings = Directory.GetFiles(currentDir, stem + "*");
+            try
+            {
+                File.Move(originalPath, newFilePath); // copies + deletes when crossing drives
+            }
+            catch (Exception ex)
+            {
+                return new WrapResult(false, $"Couldn't move the file: {ex.Message}", 0, null);
+            }
+
+            var movedSiblings = 0;
+            foreach (var sibling in siblings)
+            {
+                if (PathsEqual(sibling, originalPath) || !File.Exists(sibling)) continue;
+                var siblingDest = Path.Combine(destinationFolder, Path.GetFileName(sibling));
+                if (File.Exists(siblingDest)) continue;
+                try
+                {
+                    File.Move(sibling, siblingDest);
+                    movedSiblings++;
+                }
+                catch { /* best-effort — a stray sidecar shouldn't fail the movie itself */ }
+            }
+            message = movedSiblings > 0
+                ? $"Moved the video and {movedSiblings} matching file(s) (subtitles etc.)."
+                : "Moved the video.";
+        }
+
+        movie.FilePath = newFilePath;
+        movie.FileSize = TryGetFileSize(newFilePath) ?? movie.FileSize;
+        await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await MoveFilePathReferencesAsync(originalPath, newFilePath, cancellationToken).ConfigureAwait(false);
+        return new WrapResult(true, message + " Match and watch state kept.", 1, Path.GetDirectoryName(newFilePath));
+    }
+
+    private static bool PathsEqual(string a, string b) =>
+        string.Equals(Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar),
+            Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary><see cref="Directory.Move"/> only works within one drive; across drives copy everything,
+    /// then delete the source only once every file arrived.</summary>
+    private static void MoveDirectoryAcrossVolumes(string source, string target)
+    {
+        var sameVolume = string.Equals(Path.GetPathRoot(source), Path.GetPathRoot(target),
+            StringComparison.OrdinalIgnoreCase);
+        if (sameVolume)
+        {
+            Directory.Move(source, target);
+            return;
+        }
+
+        try
+        {
+            CopyDirectory(source, target);
+        }
+        catch
+        {
+            // Leave the original untouched; remove the partial copy.
+            try { if (Directory.Exists(target)) Directory.Delete(target, recursive: true); } catch { /* ignore */ }
+            throw;
+        }
+        Directory.Delete(source, recursive: true);
+    }
+
+    private static void CopyDirectory(string source, string target)
+    {
+        Directory.CreateDirectory(target);
+        foreach (var file in Directory.GetFiles(source))
+            File.Copy(file, Path.Combine(target, Path.GetFileName(file)), overwrite: false);
+        foreach (var dir in Directory.GetDirectories(source))
+            CopyDirectory(dir, Path.Combine(target, Path.GetFileName(dir)));
     }
 
     /// <summary>

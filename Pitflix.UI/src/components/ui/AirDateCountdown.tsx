@@ -207,7 +207,9 @@ export function AirDateCountdown({
         >
           <div
             className={cn(
-              "overflow-hidden rounded-lg bg-zinc-950/90 ring-1 ring-violet-500/25 backdrop-blur-sm",
+              // No backdrop-blur: on a 90%-opaque fill it was invisible, yet every chip (~70 on Home)
+              // got its own GPU blur layer.
+              "overflow-hidden rounded-lg bg-zinc-950/95 ring-1 ring-violet-500/25",
               accent,
             )}
           >

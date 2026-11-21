@@ -83,9 +83,11 @@ export function StreamingCollectionPage() {
 
   return (
     <div className="pb-12">
-      {/* Backdrop hero */}
+      {/* Backdrop hero — bleeds to the window's top and side edges: -mt-12 / -mx-6 cancel exactly
+          MainLayout's pt-12 / px-6 (a wider negative margin overflows <main> and shows a horizontal
+          scrollbar with nothing to scroll). */}
       {data?.backdropUrl && (
-        <div className="relative -mx-4 mb-8 h-[220px] overflow-hidden rounded-2xl sm:-mx-6 md:-mx-8 md:h-[260px]">
+        <div className="relative -mx-6 -mt-12 mb-8 h-[240px] overflow-hidden md:h-[300px]">
           <img
             src={data.backdropUrl}
             alt=""

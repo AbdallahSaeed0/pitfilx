@@ -132,7 +132,7 @@ export function StreamGenrePage() {
   return (
     <div className="pb-12">
       {/* Backdrop hero */}
-      <div className="relative -mx-4 -mt-12 mb-8 h-[220px] overflow-hidden sm:-mx-6 md:-mx-8 md:h-[280px] rounded-2xl">
+      <div className="relative -mx-6 -mt-12 mb-8 h-[220px] overflow-hidden md:h-[280px] rounded-2xl">
         {heroBackdrop ? (
           <img
             src={heroBackdrop}

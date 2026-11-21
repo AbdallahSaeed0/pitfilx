@@ -6,6 +6,7 @@ import {
   getStreamCollectionPreviews,
   getStreamDiscover,
   getStreamGenrePreviews,
+  getStreamTitlePreviews,
   STREAM_COLLECTIONS,
   STREAM_MOVIE_GENRES,
 } from "../api/stream";
@@ -22,7 +23,58 @@ import {
 } from "../features/streaming/StreamSearchOverlay";
 import { cn } from "../utils/cn";
 import { LazyMount } from "../components/ui/LazyMount";
+import { fitImageUrl } from "../components/ui/MediaImage";
+import { WATCH_GUIDES, useWatchGuideProgress, type WatchGuide } from "../features/streaming/watchGuides";
 import type { StreamingDetailsLocationState } from "./StreamingDetailsPage";
+
+/** Collections-row tile for a curated watch guide: the target's poster + a progress bar on top. */
+function WatchGuideTile({ guide, onOpen }: { guide: WatchGuide; onOpen: () => void }) {
+  const progress = useWatchGuideProgress(guide);
+  const { data } = useQuery({
+    queryKey: ["stream-title-previews", `${guide.id}:target`],
+    queryFn: () => getStreamTitlePreviews([guide.target]),
+    staleTime: 24 * 60 * 60_000,
+  });
+  const poster = data?.[0]?.posterUrl ?? null;
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="group relative shrink-0 w-[140px] overflow-hidden rounded-2xl ring-1 ring-pitflix-primary/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-pitflix-primary"
+      style={{ aspectRatio: "2/3" }}
+      title={guide.tagline}
+    >
+      {poster ? (
+        <img
+          src={fitImageUrl(poster, 140)}
+          alt=""
+          aria-hidden
+          className="absolute inset-0 h-full w-full object-cover transition-transform duration-500 group-hover:scale-110"
+        />
+      ) : (
+        <div className="absolute inset-0 animate-pulse bg-pitflix-card" />
+      )}
+      <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/30 to-black/50" />
+      {/* Progress on top */}
+      <div className="absolute inset-x-0 top-0 p-2.5">
+        <div className="mb-1 flex items-center justify-between text-[10px] font-semibold text-white">
+          <span>{progress.loaded ? `${progress.watched}/${progress.total}` : "…"}</span>
+          <span>{progress.loaded ? `${progress.percent}%` : ""}</span>
+        </div>
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/20">
+          <div
+            className="h-full rounded-full bg-pitflix-primary transition-[width] duration-500"
+            style={{ width: `${progress.loaded ? progress.percent : 0}%` }}
+          />
+        </div>
+      </div>
+      <div className="absolute inset-0 flex flex-col justify-end p-3 text-left">
+        <p className="text-[10px] font-semibold uppercase tracking-wider text-pitflix-primary">Watch guide</p>
+        <p className="text-sm font-bold leading-tight text-white drop-shadow-lg">{guide.name}</p>
+      </div>
+    </button>
+  );
+}
 
 const RECENT_SEARCHES_KEY = "pitflix.stream.recent_searches";
 
@@ -232,7 +284,7 @@ export function OnlineStreamPage() {
               >
                 {poster ? (
                   <img
-                    src={poster}
+                    src={fitImageUrl(poster, 140)}
                     alt=""
                     aria-hidden
                     className="absolute inset-0 h-full w-full object-cover transition-transform duration-500 group-hover:scale-110"
@@ -256,6 +308,9 @@ export function OnlineStreamPage() {
       <section className="mb-8">
         <h2 className="mb-3 text-xl font-bold text-white">Collections</h2>
         <HorizontalScrollRow hideHeader className="mb-0" contentClassName="gap-3 pb-2">
+          {WATCH_GUIDES.map((g) => (
+            <WatchGuideTile key={g.id} guide={g} onOpen={() => navigate(`/stream-guide/${g.id}`)} />
+          ))}
           {STREAM_COLLECTIONS.map((c) => {
             const poster = collectionPosterById.get(c.id);
             return (
@@ -272,7 +327,7 @@ export function OnlineStreamPage() {
               >
                 {poster ? (
                   <img
-                    src={poster}
+                    src={fitImageUrl(poster, 140)}
                     alt=""
                     aria-hidden
                     className="absolute inset-0 h-full w-full object-cover transition-transform duration-500 group-hover:scale-110"

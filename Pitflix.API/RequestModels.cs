@@ -66,6 +66,10 @@ internal sealed record AutostartRequest(bool Enable);
 internal sealed record PlayBody(string? FilePath, int? StartSeconds, string? Title, string? PosterPath,
     string? MediaType, int? DurationSeconds, bool? SkipHistoryAdd);
 
+internal sealed record SkipToggleBody(string Key, bool Skipped);
+
+internal sealed record RewatchToggleBody(int TmdbId, string? MediaType, string? Title, string? PosterUrl, bool Rewatched);
+
 internal sealed record UnifiedWatchBody(
     int TmdbId, string? ImdbId, string? MediaType, string? Title,
     string? PosterUrl, string? Source, int? SeasonNumber, int? EpisodeNumber, int RuntimeMinutes,

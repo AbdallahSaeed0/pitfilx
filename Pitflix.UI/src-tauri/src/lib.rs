@@ -589,13 +589,72 @@ fn spawn_api_process(exe: &std::path::Path) -> std::io::Result<Child> {
         .spawn()
 }
 
+/// Is the API accepting connections on 127.0.0.1:5280?
+///
+/// Never use a plain `TcpStream::connect` for this on Windows: connecting to a closed loopback
+/// port doesn't fail fast with "refused" — Windows retries the SYN and only gives up after ~2s.
+/// That single check in `setup()` used to delay starting the API by 2s on every launch. A
+/// listening loopback port accepts in well under a millisecond, so a short timeout is safe.
+fn api_port_open(timeout: Duration) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 5280));
+    TcpStream::connect_timeout(&addr, timeout).is_ok()
+}
+
 fn wait_for_api_port() {
-    for _ in 0..80 {
-        if TcpStream::connect("127.0.0.1:5280").is_ok() {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while std::time::Instant::now() < deadline {
+        if api_port_open(Duration::from_millis(100)) {
             return;
         }
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+static MAIN_WINDOW_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The main window is created hidden (`visible: false` in tauri.conf.json). It's transparent +
+/// undecorated, so showing it before WebView2 has painted anything displays a see-through hole
+/// onto the desktop for the whole WebView boot. Shown once: by the page as soon as its dark boot
+/// splash is parsed (`boot_window_ready`), or by the fallback timer in `setup()`.
+fn show_main_window_once(app: &tauri::AppHandle) {
+    if MAIN_WINDOW_SHOWN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+/// Called from index.html's inline script the moment the boot splash exists in the DOM.
+#[tauri::command]
+fn boot_window_ready(window: tauri::WebviewWindow) {
+    if window.label() == "main" {
+        show_main_window_once(window.app_handle());
+    }
+}
+
+/// Lets the frontend wait for the API instead of firing requests at a server that isn't up yet
+/// (which showed "Network Error" on cold launch until a manual refresh). Polls the port every
+/// ~150ms from Rust — much faster than a WebView fetch, which pays the same ~2s Windows
+/// refused-connection penalty per attempt. Returns false if the API never came up in time.
+#[tauri::command]
+async fn wait_for_api_ready(timeout_ms: Option<u64>) -> bool {
+    let timeout = Duration::from_millis(timeout_ms.unwrap_or(60_000).clamp(100, 180_000));
+    tauri::async_runtime::spawn_blocking(move || {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if api_port_open(Duration::from_millis(100)) {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// Removes `HKCU\...\Run\Pitflix` when it points at dotnet/API/console (legacy API-based autostart).
@@ -1390,6 +1449,8 @@ const PITFLIX_BUILD_MARKER: &str = "0.4.3";
 pub fn run() {
     let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
+            wait_for_api_ready,
+            boot_window_ready,
             device_read_dir,
             device_move_entries,
             device_delete_entries,
@@ -1574,13 +1635,22 @@ pub fn run() {
                 ),
             );
             app.manage(PendingFolderAction(Mutex::new(cold_start_folder_action)));
+            // Fallback for the hidden-at-start main window: if the page never reports in (WebView2
+            // hiccup, script error), show the window anyway so the app is never invisible.
+            {
+                let app_for_show = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(2500));
+                    show_main_window_once(&app_for_show);
+                });
+            }
             cleanup_broken_autostart_registry_entries();
             spawn_dotnet_log_tails();
             let mut child: Option<Child> = None;
             if skip_bundled_api() {
                 log_to_sidecar_file("Pitflix: PITFLIX_SKIP_BUNDLED_API=true, not starting bundled API.");
             }
-            else if TcpStream::connect("127.0.0.1:5280").is_ok() {
+            else if api_port_open(Duration::from_millis(150)) {
                 log_to_sidecar_file(
                     "Pitflix: 127.0.0.1:5280 already in use; skipping bundled sidecar (use that API or stop it).",
                 );
@@ -1601,7 +1671,7 @@ pub fn run() {
                             let handle_for_readiness = app.handle().clone();
                             std::thread::spawn(move || {
                                 wait_for_api_port();
-                                let ok = TcpStream::connect("127.0.0.1:5280").is_ok();
+                                let ok = api_port_open(Duration::from_millis(150));
                                 log_to_sidecar_file(&format!(
                                     "Pitflix: API port readiness (5280): {}",
                                     if ok { "OK" } else { "NOT READY" }

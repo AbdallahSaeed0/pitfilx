@@ -68,6 +68,15 @@
 
   <body>
     <div id="boot-splash"><div class="ring"></div></div>
+    <script>
+      // The desktop window starts hidden (tauri.conf.json `visible: false`) so its transparent
+      // frame never shows the desktop through it. Show it now that the dark splash above exists —
+      // before the JS bundle loads. One-shot in Rust; no-op in a plain browser or other windows.
+      try {
+        var t = window.__TAURI_INTERNALS__;
+        if (t && t.invoke) t.invoke("boot_window_ready").catch(function () {});
+      } catch (e) {}
+    </script>
     <div id="root"></div>
     <script>
       // WebView2 shows a native Back/Refresh menu unless disabled at the OS level too.

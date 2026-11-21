@@ -10,6 +10,7 @@ import {
 import { SortableContext, sortableKeyboardCoordinates, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { useMutation, useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { HOME_COLD_START_RETRY } from "../api/client";
 import { Dices, LayoutDashboard, Plus, Search, SlidersHorizontal } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { searchLibraryTitles, type LibraryTitleRow } from "../api/library";
@@ -154,6 +155,10 @@ export function HomePage() {
     queryFn: () => getHistory(14),
     staleTime: 0,
     refetchOnMount: "always",
+    // Was the default retry:1 — the only Home query without the cold-start budget. One failed
+    // first-launch attempt left Continue Watching empty (Home showed the Up Next fallback hero)
+    // until a manual refresh.
+    ...HOME_COLD_START_RETRY,
   });
 
   const featuredQ = useQuery({
