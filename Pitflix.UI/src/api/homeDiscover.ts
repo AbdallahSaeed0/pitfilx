@@ -133,13 +133,21 @@ function normalizeWatchingRow(raw: Record<string, unknown>): WatchingCurrentlyCa
   };
 }
 
+/** True when the last Up Next answer was the server's saved copy (the live list took too long). */
+let lastWatchingWasStale = false;
+
 export const getWatchingCurrently = () =>
-  // fresh=1: skip the server's persisted cold-start snapshot (often the pre-watch list after a
-  // restart). The UI already shows its own restored cache while this loads.
+  // fresh=true: skip the server's persisted cold-start snapshot (often the pre-watch list after a
+  // restart). If the live list takes more than a few seconds the server answers with the saved copy
+  // and an X-Pitflix-Stale header — see watchingCurrentlyRefetchInterval.
   api.get<WatchingCurrentlyCard[]>("/home/watching-currently", { params: { fresh: true } }).then((r) => {
+    lastWatchingWasStale = r.headers["x-pitflix-stale"] === "1";
     const rows = r.data as unknown[];
     return rows.map((row) => normalizeWatchingRow(row as Record<string, unknown>));
   });
+
+/** `refetchInterval` for the Up Next query: ask again soon while we're showing the saved copy. */
+export const watchingCurrentlyRefetchInterval = () => (lastWatchingWasStale ? 5_000 : false);
 
 export const dismissWatchingCurrently = (showId: number) =>
   api.post<{ ok: boolean }>(`/home/watching-currently/${showId}/dismiss`).then((r) => r.data);

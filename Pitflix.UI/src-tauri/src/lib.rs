@@ -600,16 +600,6 @@ fn api_port_open(timeout: Duration) -> bool {
     TcpStream::connect_timeout(&addr, timeout).is_ok()
 }
 
-fn wait_for_api_port() {
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    while std::time::Instant::now() < deadline {
-        if api_port_open(Duration::from_millis(100)) {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 static MAIN_WINDOW_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The main window is created hidden (`visible: false` in tauri.conf.json). It's transparent +
@@ -632,6 +622,115 @@ fn boot_window_ready(window: tauri::WebviewWindow) {
     if window.label() == "main" {
         show_main_window_once(window.app_handle());
     }
+}
+
+/// Why the bundled API isn't up, when we know (shown on the "Could not reach Pitflix" screen).
+static API_STARTUP_PROBLEM: Mutex<Option<String>> = Mutex::new(None);
+
+fn set_api_startup_problem(msg: Option<String>) {
+    if let Ok(mut g) = API_STARTUP_PROBLEM.lock() {
+        *g = msg;
+    }
+}
+
+/// Which process currently holds local TCP port 5280 (listening OR using it as the source port of
+/// an outgoing connection), as "name.exe (pid N)". Uses netstat/tasklist so it needs no extra deps.
+#[cfg(windows)]
+fn port_5280_holder() -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = Command::new("netstat")
+        .args(["-ano", "-p", "TCP"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let pid = text.lines().find_map(|line| {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        // Proto  Local  Foreign  State  PID
+        if cols.len() >= 5 && cols[1].ends_with(":5280") {
+            cols.last().and_then(|p| p.parse::<u32>().ok()).filter(|p| *p != 0)
+        } else {
+            None
+        }
+    })?;
+    let name = Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .split(',')
+                .next()
+                .map(|s| s.trim().trim_matches('"').to_string())
+        })
+        .filter(|s| !s.is_empty() && !s.starts_with("INFO"));
+    Some(match name {
+        Some(n) => format!("{n} (pid {pid})"),
+        None => format!("pid {pid}"),
+    })
+}
+
+#[cfg(not(windows))]
+fn port_5280_holder() -> Option<String> {
+    None
+}
+
+/// Keeps (re)starting the bundled API until it is listening.
+///
+/// The API can't start while another program holds port 5280. On this user's PC Windows hands out
+/// outgoing-connection ports from 1024 up (not the default 49152+), so after a reboot another app's
+/// ordinary HTTPS connection (EA's background service) got 5280 and the API exited immediately —
+/// leaving "Could not reach Pitflix" until the app was restarted. Now the sidecar is retried every
+/// few seconds, so Pitflix recovers on its own as soon as the port is free again.
+fn supervise_api_startup(app: tauri::AppHandle, exe: PathBuf) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30 * 60);
+    let mut restarts = 0u32;
+    loop {
+        if api_port_open(Duration::from_millis(150)) {
+            set_api_startup_problem(None);
+            log_to_sidecar_file(&format!("Pitflix: API ready on 5280 (restarts: {restarts})."));
+            return;
+        }
+        if std::time::Instant::now() >= deadline {
+            log_to_sidecar_file("Pitflix: gave up restarting the API after 30 minutes.");
+            return;
+        }
+        let exited = app
+            .try_state::<ApiChild>()
+            .and_then(|state| state.0.lock().ok().map(|mut g| match g.as_mut() {
+                Some(child) => !matches!(child.try_wait(), Ok(None)),
+                None => true,
+            }))
+            .unwrap_or(false);
+        if exited {
+            let holder = port_5280_holder();
+            set_api_startup_problem(Some(match &holder {
+                Some(h) => format!("Port 5280 is being used by {h}, so Pitflix's server can't start. Retrying automatically…"),
+                None => "Pitflix's server stopped while starting. Retrying automatically…".to_string(),
+            }));
+            log_to_sidecar_file(&format!("Pitflix: API exited before listening; port holder: {holder:?}. Restarting."));
+            std::thread::sleep(Duration::from_secs(3));
+            if api_port_open(Duration::from_millis(150)) {
+                continue;
+            }
+            if let Ok(c) = spawn_api_process(&exe) {
+                restarts += 1;
+                if let Some(state) = app.try_state::<ApiChild>() {
+                    if let Ok(mut g) = state.0.lock() {
+                        *g = Some(c);
+                    }
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+#[tauri::command]
+fn api_startup_problem() -> Option<String> {
+    API_STARTUP_PROBLEM.lock().ok().and_then(|g| g.clone())
 }
 
 /// Lets the frontend wait for the API instead of firing requests at a server that isn't up yet
@@ -1451,6 +1550,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             wait_for_api_ready,
             boot_window_ready,
+            api_startup_problem,
             device_read_dir,
             device_move_entries,
             device_delete_entries,
@@ -1668,36 +1768,9 @@ pub fn run() {
                             // migration checks). Move it off the setup thread: the frontend's own
                             // getSettings() polling + loading spinner (App.tsx) already covers
                             // waiting for the API to come up, so the window can show immediately.
-                            let handle_for_readiness = app.handle().clone();
-                            std::thread::spawn(move || {
-                                wait_for_api_port();
-                                let ok = api_port_open(Duration::from_millis(150));
-                                log_to_sidecar_file(&format!(
-                                    "Pitflix: API port readiness (5280): {}",
-                                    if ok { "OK" } else { "NOT READY" }
-                                ));
-                                if !ok {
-                                    // ApiChild is managed just below this block — by the time the
-                                    // 20s poll above finishes, it's long since registered.
-                                    if let Some(state) = handle_for_readiness.try_state::<ApiChild>() {
-                                        if let Ok(mut guard) = state.0.lock() {
-                                            if let Some(child) = guard.as_mut() {
-                                                match child.try_wait() {
-                                                    Ok(Some(status)) => {
-                                                        log_to_sidecar_file(&format!("Pitflix: sidecar exited early. status={:?}", status));
-                                                    }
-                                                    Ok(None) => {
-                                                        log_to_sidecar_file("Pitflix: sidecar still running but port not ready.");
-                                                    }
-                                                    Err(e) => {
-                                                        log_to_sidecar_file(&format!("Pitflix: sidecar try_wait failed: {e}"));
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            });
+                            let handle_for_supervisor = app.handle().clone();
+                            let exe_for_supervisor = exe.clone();
+                            std::thread::spawn(move || supervise_api_startup(handle_for_supervisor, exe_for_supervisor));
                             child = Some(c);
                         }
                         Err(e) => {

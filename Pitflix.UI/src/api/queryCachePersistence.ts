@@ -32,7 +32,15 @@ const MAX_BYTES = 3_000_000;
  * scan progress that's meaningless once the process is gone. Premiere showtimes keep their own
  * 1-hour cache (`api/cinemas.ts`); a 24h-restored copy would outlive it.
  */
-const EXCLUDED_KEY_PREFIXES = ["scan", "player", "player-state", "now-playing", "api-health", "premiere-times"];
+const EXCLUDED_KEY_PREFIXES = [
+  "scan",
+  "player",
+  "player-state",
+  "now-playing",
+  "api-health",
+  "api-startup-problem",
+  "premiere-times",
+];
 
 type PersistedPayload = {
   savedAt: number;

@@ -24,7 +24,7 @@ import { GitHubUpdaterProvider } from "./context/GitHubUpdaterContext";
 import { GitHubUpdaterHost } from "./components/updater/GitHubUpdaterHost";
 import { NowPlayingBar } from "./components/NowPlayingBar";
 import { PersistentPlayerHost } from "./features/player/PersistentPlayerHost";
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { loadSaved } from "./features/device/deviceUtils";
 import { prewarmDeviceThumbnails } from "./utils/videoThumbnailCache";
 import { usePlayerCoverStore } from "./store/playerCoverStore";
@@ -255,27 +255,51 @@ function App() {
 
   // Only when there's nothing to show. With settings restored from the last session, a failed
   // background refetch must not replace the whole working app with this screen.
-  if (!data)
-    return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-2 bg-pitflix-bg px-6 text-center">
-        <p className="text-sm font-medium text-white">Could not reach Pitflix</p>
-        <p className="max-w-sm text-xs text-pitflix-subtle">
-          Start the API (desktop app starts it automatically) or check your connection on port 5280.
-          Retrying automatically…
-        </p>
-        <button
-          type="button"
-          onClick={() => void refetch()}
-          disabled={isFetching}
-          className="mt-2 rounded-md bg-white/10 px-4 py-1.5 text-xs font-medium text-white hover:bg-white/20 disabled:opacity-50"
-        >
-          {isFetching ? "Connecting…" : "Retry now"}
-        </button>
-      </div>
-    );
+  if (!data) return <ApiUnreachable fetching={isFetching} onRetry={() => void refetch()} />;
 
   if (!data.setupComplete) return <SetupWizard />;
 
+  return <AppMain />;
+}
+
+/** Shown when the API can't be reached. Names the cause when the desktop shell knows it (e.g. another
+ * program holding port 5280) — the shell keeps restarting the server meanwhile. */
+function ApiUnreachable({ fetching, onRetry }: { fetching: boolean; onRetry: () => void }) {
+  const { data: problem } = useQuery({
+    queryKey: ["api-startup-problem"],
+    queryFn: async () => (isTauri() ? await invoke<string | null>("api_startup_problem") : null),
+    refetchInterval: 3_000,
+  });
+  const portBlocked = !!problem && problem.startsWith("Port 5280");
+  return (
+    <div className="flex min-h-screen flex-col items-center justify-center gap-2 bg-pitflix-bg px-6 text-center">
+      <p className="text-sm font-medium text-white">Could not reach Pitflix</p>
+      <p className="max-w-md text-xs text-pitflix-subtle">
+        {problem ?? "Start the API (desktop app starts it automatically) or check your connection on port 5280. Retrying automatically…"}
+      </p>
+      {portBlocked && (
+        <p className="max-w-md text-xs text-pitflix-subtle">
+          Closing that program frees the port. To stop this for good, run once in an admin terminal:
+          <br />
+          <code className="mt-1 inline-block select-all rounded bg-white/10 px-2 py-1 text-[11px] text-white">
+            netsh int ipv4 add excludedportrange protocol=tcp startport=5280 numberofports=1
+          </code>
+        </p>
+      )}
+      <button
+        type="button"
+        onClick={onRetry}
+        disabled={fetching}
+        className="mt-2 rounded-md bg-white/10 px-4 py-1.5 text-xs font-medium text-white hover:bg-white/20 disabled:opacity-50"
+      >
+        {fetching ? "Connecting…" : "Retry now"}
+      </button>
+    </div>
+  );
+}
+
+/** The full app, once settings are loaded and setup is complete. */
+function AppMain() {
   return (
     <BrowserRouter>
       <PlaybackPolListenerHost />

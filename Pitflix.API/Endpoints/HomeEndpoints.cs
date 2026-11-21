@@ -589,7 +589,8 @@ public static class HomeEndpoints
 });
 
         app.MapGet("/api/home/watching-currently", async (LibraryRepository repo, ITmdbClientFactory tmdbClientFactory,
-            IMemoryCache memoryCache, IServiceProvider services, CancellationToken ct, bool fresh = false) =>
+            IMemoryCache memoryCache, IServiceProvider services, HttpContext httpContext, CancellationToken ct,
+            bool fresh = false) =>
 {
     const string cacheKey = "home:watching-currently";
     if (memoryCache.TryGetValue(cacheKey, out object? cachedList))
@@ -602,9 +603,28 @@ public static class HomeEndpoints
     // own restored query cache, so it can afford to wait for the real list here.
     if (fresh)
     {
-        var freshList = await StartOrJoinWatchingRefresh(services, memoryCache, jsonSerializerOptions)
-            .WaitAsync(ct).ConfigureAwait(false);
-        return Results.Json(freshList, jsonSerializerOptions);
+        var refresh = StartOrJoinWatchingRefresh(services, memoryCache, jsonSerializerOptions);
+        try
+        {
+            // Don't hang Up Next on a slow recompute (TMDB lookups, a busy server): after a few
+            // seconds answer with the saved list, flagged stale, and let the UI ask again shortly.
+            var freshList = await refresh.WaitAsync(TimeSpan.FromSeconds(6), ct).ConfigureAwait(false);
+            return Results.Json(freshList, jsonSerializerOptions);
+        }
+        catch (TimeoutException)
+        {
+            var json = await repo.GetSettingAsync(HomeWatchingCurrentlySettingKey, ct).ConfigureAwait(false);
+            List<WatchingCurrentlyApiRow>? saved = null;
+            try { if (!string.IsNullOrEmpty(json)) saved = JsonSerializer.Deserialize<List<WatchingCurrentlyApiRow>>(json, jsonSerializerOptions); }
+            catch { /* corrupt snapshot — fall through to waiting */ }
+            if (saved != null)
+            {
+                httpContext.Response.Headers["X-Pitflix-Stale"] = "1";
+                return Results.Json(saved, jsonSerializerOptions);
+            }
+            var late = await refresh.WaitAsync(ct).ConfigureAwait(false);
+            return Results.Json(late, jsonSerializerOptions);
+        }
     }
 
     // No fresh in-memory cache — either the API just (re)started or the 3-minute TTL lapsed. The TMDB

@@ -17,7 +17,7 @@ import { searchLibraryTitles, type LibraryTitleRow } from "../api/library";
 import { fetchFeaturedFallback, fetchHomeLayout, saveHomeLayout } from "../api/homeLayout";
 import { GenreCategorySection } from "../features/home/GenreCategorySection";
 import { HomeSearchOverlay, type RecentSearch } from "../features/home/HomeSearchOverlay";
-import { getWatchingCurrently } from "../api/homeDiscover";
+import { getWatchingCurrently, watchingCurrentlyRefetchInterval } from "../api/homeDiscover";
 import { dismissHistoryEntry, getHistory } from "../api/history";
 import { getStats } from "../api/stats";
 import { ContinueWatchingHero, ContinueWatchingMenuDialog, FeaturedFallbackHero } from "../features/home/ContinueWatchingHero";
@@ -172,6 +172,8 @@ export function HomePage() {
     queryKey: ["home-watching-currently"],
     queryFn: getWatchingCurrently,
     staleTime: 2 * 60_000,
+    // While the server could only give its saved copy (busy/slow), keep asking for the live list.
+    refetchInterval: watchingCurrentlyRefetchInterval,
   });
 
   useQuery({ queryKey: ["stats"], queryFn: getStats, staleTime: 60_000 });
