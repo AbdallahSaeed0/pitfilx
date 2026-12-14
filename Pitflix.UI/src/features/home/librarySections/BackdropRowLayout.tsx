@@ -133,7 +133,18 @@ export function BackdropRowLayout({
       <div className="absolute left-6 right-6 top-12 flex max-w-[600px] flex-col gap-3.5 sm:left-11">
         <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-pitflix-light">{selected.eyebrow}</p>
         <h2 className="line-clamp-2 text-4xl font-extrabold leading-[0.95] tracking-tight text-white sm:text-[64px]">
-          {selected.title}
+          {selected.detailPath ? (
+            <button
+              type="button"
+              title={`Open ${selected.title}`}
+              className="text-left"
+              onClick={() => navigate(selected.detailPath!)}
+            >
+              {selected.title}
+            </button>
+          ) : (
+            selected.title
+          )}
         </h2>
         <p className="text-[16px] text-white/80">{selected.meta}</p>
         <div className="mt-2 flex flex-wrap gap-3">
@@ -145,15 +156,6 @@ export function BackdropRowLayout({
             <Play className="h-4 w-4 fill-current" />
             {selected.cta}
           </button>
-          {selected.detailPath ? (
-            <button
-              type="button"
-              onClick={() => navigate(selected.detailPath!)}
-              className="flex h-12 items-center rounded-xl border border-white/25 bg-white/[0.08] px-5 text-[15px] font-semibold text-white hover:bg-white/[0.15]"
-            >
-              Details
-            </button>
-          ) : null}
           {selected.historyId != null ? (
             <button
               type="button"

@@ -76,6 +76,7 @@ import {
   FS_HIDE_IDLE_MS,
   FS_HIDE_PAUSED_MS,
   HISTORY_PROGRESS_HEARTBEAT_MS,
+  PLAYER_EXACT_SEEK_MAX_SECONDS,
   PLAYER_PLAYLIST_PIN_KEY,
   PLAYER_SKIP_SECONDS_STORAGE_KEY,
   PLAYER_VOLUME_STORAGE_KEY,
@@ -2433,7 +2434,7 @@ export function PlayerPage({ launchState, mini = false }: PlayerPageProps) {
 
           if (nearFinished && launch?.historyId) {
             setEpisodeFinished(true);
-            void dismissHistoryEntry(launch.historyId, true)
+            void dismissHistoryEntry(launch.historyId, true, true)
               .then(() => qc.invalidateQueries({ queryKey: ["history"] }))
               .catch((e) => console.error("[player] dismiss completed episode", e));
             leavePlayer(launch?.returnTo);
@@ -2463,7 +2464,7 @@ export function PlayerPage({ launchState, mini = false }: PlayerPageProps) {
               if (advanced) return;
               setSessionDead(true);
               if (launch?.historyId) {
-                void dismissHistoryEntry(launch.historyId, true)
+                void dismissHistoryEntry(launch.historyId, true, true)
                   .then(() => qc.invalidateQueries({ queryKey: ["history"] }))
                   .catch((e) => console.error("[player] dismiss completed episode", e));
               }
@@ -3040,7 +3041,7 @@ export function PlayerPage({ launchState, mini = false }: PlayerPageProps) {
   useEffect(() => {
     if (!endScreenActive || !state || historyServerFinalizedRef.current) return;
     historyServerFinalizedRef.current = true;
-    void dismissHistoryEntry(state.historyId, true)
+    void dismissHistoryEntry(state.historyId, true, true)
       .then(() => {
         qc.invalidateQueries({ queryKey: ["history"] });
         qc.invalidateQueries({ queryKey: ["home-watching-currently"] });
@@ -3068,7 +3069,7 @@ export function PlayerPage({ launchState, mini = false }: PlayerPageProps) {
     // Intro skips don't finish anything, so this only fires for "outro".
     if (activeSkipSegment.kind === "outro" && state && !historyServerFinalizedRef.current) {
       historyServerFinalizedRef.current = true;
-      void dismissHistoryEntry(state.historyId, true)
+      void dismissHistoryEntry(state.historyId, true, true)
         .then(() => {
           qc.invalidateQueries({ queryKey: ["history"] });
           qc.invalidateQueries({ queryKey: ["home-watching-currently"] });
@@ -3232,9 +3233,11 @@ export function PlayerPage({ launchState, mini = false }: PlayerPageProps) {
   const seekRel = useCallback(
     (sec: number) => {
       if (ended || sessionDead) return;
-      // Fine 1s nudges (Shift+Arrow) stay frame-exact; coarser skips (5s buttons/arrows) use
-      // fast keyframe seeking so they feel responsive.
-      const exact = Math.abs(sec) <= 1;
+      // Short skips must be frame-exact: a keyframe seek snaps to the nearest keyframe, and on
+      // long-GOP rips (keyframes 4-10s apart) a 2s skip then lands nowhere, backwards, or several
+      // seconds past the target. Only big jumps (>10s, e.g. 30s/60s skip amounts) keep the
+      // faster keyframe mode, where a few seconds of snapping is proportionally small.
+      const exact = Math.abs(sec) <= PLAYER_EXACT_SEEK_MAX_SECONDS;
       void send({ type: "SeekRelative", payload: { seconds: sec, exact } });
       scheduleSeekProgressFlush();
     },
@@ -4013,7 +4016,7 @@ export function PlayerPage({ launchState, mini = false }: PlayerPageProps) {
         const outgoingFinished = outgoingDur > 0 && outgoingRemaining <= FINISHED_THRESHOLD_SECONDS;
         if (outgoingFinished && !historyServerFinalizedRef.current) {
           historyServerFinalizedRef.current = true;
-          void dismissHistoryEntry(state.historyId, true)
+          void dismissHistoryEntry(state.historyId, true, true)
             .then(() => {
               qc.invalidateQueries({ queryKey: ["history"] });
               qc.invalidateQueries({ queryKey: ["home-watching-currently"] });
@@ -4196,7 +4199,7 @@ export function PlayerPage({ launchState, mini = false }: PlayerPageProps) {
     // episode stuck "in progress" instead of watched.
     if (!historyServerFinalizedRef.current) {
       historyServerFinalizedRef.current = true;
-      void dismissHistoryEntry(state.historyId, true)
+      void dismissHistoryEntry(state.historyId, true, true)
         .then(() => {
           qc.invalidateQueries({ queryKey: ["history"] });
           qc.invalidateQueries({ queryKey: ["home-watching-currently"] });
@@ -4445,7 +4448,12 @@ export function PlayerPage({ launchState, mini = false }: PlayerPageProps) {
         mainScrollTop: document.querySelector("main")?.scrollTop ?? undefined,
       };
     }
-    useMiniPlayerStore.getState().expand();
+    // Navigate ONLY — do not call store.expand() here. React Router v7 applies navigations inside
+    // startTransition, while the zustand update renders synchronously, so flipping `mini` off first
+    // produced a frame that was neither mini nor on /player: PersistentPlayerHost rendered null,
+    // the player unmounted (mpv torn down) and the navigation then mounted a fresh one that reopened
+    // the file from the launch's resume point — "expanding restarts the video". The host clears
+    // `mini` itself once it is actually rendering /player.
     routerNavigate("/player", { state: MINI_RESTORE_STATE });
   }, [routerNavigate]);
 

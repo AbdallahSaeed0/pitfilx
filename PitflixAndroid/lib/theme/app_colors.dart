@@ -7,8 +7,18 @@ abstract class AppColors {
   // read as plum/maroon rather than black.
   static const bgBase = Color(0xFF0A0A0A);
   static const bgCanvas = Color(0xFF080808);
-  static const bgCard = Color(0xFF161616);
+  static const bgCard = Color(0xFF141414);
   static const bgNav = Color(0xFF101010);
+
+  /// "Cinematic Noir" redesign: a step above [bgCard] — secondary buttons,
+  /// chips, rating pills, the floating nav's fill.
+  static const bgRaised = Color(0xFF1F1F1F);
+
+  /// Redesign accent — progress, the active nav pill and primary CTAs. The
+  /// same violet as [logoAccent]; named separately so call sites read as
+  /// "accent", not "logo".
+  static const brand = Color(0xFF7C3AED);
+  static const brandText = Color(0xFFC4B5FD); // violet text on dark, 4.5:1+
 
   static const border = Color(0xFF262626);
   static const borderInput = Color(0xFF333333);
@@ -31,7 +41,7 @@ abstract class AppColors {
   static const success = Color(0xFF34D399);
   static const successBg = Color(0xFF1A3A2A);
   static const destructive = Color(0xFFEF4444);
-  static const star = Color(0xFFF59E0B);
+  static const star = Color(0xFFF5B83D);
 
   // Frequently used derived tones (not in the token table but used repeatedly
   // across screens per the design file).
@@ -53,7 +63,7 @@ abstract class AppColors {
   static const inputTextObscured = Color(0xFF8F8F8F);
 
   /// Primary CTA buttons (Sign Up, Log In, Save, Log This Watch, Mark,
-  /// Create List) — a darker purple than the logo mark, kept as its own
-  /// token so the logo stays the brighter brand shade.
-  static const buttonPurple = Color(0xFF4C1D95);
+  /// Create List). Was a darker #4C1D95; the redesign uses the brand violet
+  /// for every primary action (white text on it is 5.7:1).
+  static const buttonPurple = brand;
 }

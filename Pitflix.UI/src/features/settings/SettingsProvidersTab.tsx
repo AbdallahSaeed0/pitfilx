@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { Eye, EyeOff, HelpCircle, Key } from "lucide-react";
 import { useState } from "react";
 import {
@@ -18,12 +19,22 @@ import { SettingsLetterboxdWatchlistSection } from "./SettingsLetterboxdWatchlis
 type Props = { model: SettingsPageModel };
 
 export function SettingsProvidersTab({ model }: Props) {
+  const queryClient = useQueryClient();
   const [stremioManifestInput, setStremioManifestInput] = useState("");
   const [stremioManifestBusy, setStremioManifestBusy] = useState(false);
   const [stremioManifestMsg, setStremioManifestMsg] = useState<string | null>(null);
   const [cometManifestInput, setCometManifestInput] = useState("");
   const [cometManifestBusy, setCometManifestBusy] = useState(false);
   const [cometManifestMsg, setCometManifestMsg] = useState<string | null>(null);
+  const [mediaFusionManifestInput, setMediaFusionManifestInput] = useState("");
+  const [mediaFusionManifestBusy, setMediaFusionManifestBusy] = useState(false);
+  const [mediaFusionManifestMsg, setMediaFusionManifestMsg] = useState<string | null>(null);
+  const [magnetioManifestInput, setMagnetioManifestInput] = useState("");
+  const [magnetioManifestBusy, setMagnetioManifestBusy] = useState(false);
+  const [magnetioManifestMsg, setMagnetioManifestMsg] = useState<string | null>(null);
+  const [meteorManifestInput, setMeteorManifestInput] = useState("");
+  const [meteorManifestBusy, setMeteorManifestBusy] = useState(false);
+  const [meteorManifestMsg, setMeteorManifestMsg] = useState<string | null>(null);
   const {
     data,
     setApiKeyGuide,
@@ -405,8 +416,8 @@ export function SettingsProvidersTab({ model }: Props) {
           <section className="rounded-2xl border border-orange-500/15 bg-pitflix-surface/50 p-6 shadow-xl shadow-black/30 backdrop-blur-sm">
             <h2 className="mb-2 text-[15px] font-bold tracking-tight text-white">Torrent stream addons</h2>
             <p className="mb-4 text-[10px] text-pitflix-subtle">
-              Configure Torrentio and Comet independently. Both use the open Stremio addon protocol and appear as
-              separate tabs in the download picker.
+              Configure Torrentio, Comet, MediaFusion, Magnetio, and Meteor independently. They use the open Stremio addon
+              protocol and appear as separate tabs in the download picker.
             </p>
             <h3 className="mb-1 text-xs font-semibold text-orange-300">Torrentio</h3>
             <p className="mb-2 truncate text-[10px] text-pitflix-subtle" title={data?.stremioAddonManifestUrl ?? ""}>
@@ -476,12 +487,12 @@ export function SettingsProvidersTab({ model }: Props) {
               another instance, custom filters, or a debrid account.
             </p>
             <p className="mb-2 truncate text-[10px] text-pitflix-subtle" title={data?.cometAddonManifestUrl ?? ""}>
-              Active: {data?.cometAddonManifestUrl ?? "https://comet.stremio.ru/manifest.json"}
+              Active: {data?.cometAddonManifestUrl ?? "https://comet.feels.legal/manifest.json"}
             </p>
             <input
               value={cometManifestInput}
               onChange={(event) => setCometManifestInput(event.target.value)}
-              placeholder={data?.cometAddonManifestUrl ?? "https://comet.stremio.ru/manifest.json"}
+              placeholder={data?.cometAddonManifestUrl ?? "https://comet.feels.legal/manifest.json"}
               className="w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-xs text-white outline-none placeholder:text-white/25 focus:border-cyan-400/50"
             />
             <div className="mt-3 flex gap-2">
@@ -534,6 +545,200 @@ export function SettingsProvidersTab({ model }: Props) {
               </button>
             </div>
             {cometManifestMsg ? <p className="mt-2 text-[11px] text-pitflix-muted">{cometManifestMsg}</p> : null}
+
+            <div className="my-5 border-t border-white/[0.07]" />
+            <h3 className="mb-1 text-xs font-semibold text-fuchsia-300">MediaFusion</h3>
+            <p className="mb-2 text-[10px] text-pitflix-subtle">
+              The default Midnight community instance returns direct P2P torrent hashes. You can generate a custom
+              manifest at{" "}
+              <a
+                href="https://mediafusionfortheweebs.midnightignite.me/configure"
+                target="_blank"
+                rel="noreferrer"
+                className="text-fuchsia-300 hover:underline"
+              >
+                MediaFusion Configure
+              </a>
+              .
+            </p>
+            <p className="mb-2 truncate text-[10px] text-pitflix-subtle" title={data?.mediaFusionAddonManifestUrl ?? ""}>
+              Active: {data?.mediaFusionAddonManifestUrl ?? "https://mediafusionfortheweebs.midnightignite.me/manifest.json"}
+            </p>
+            <input
+              value={mediaFusionManifestInput}
+              onChange={(event) => setMediaFusionManifestInput(event.target.value)}
+              placeholder={data?.mediaFusionAddonManifestUrl ?? "https://…/manifest.json"}
+              className="w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-xs text-white outline-none placeholder:text-white/25 focus:border-fuchsia-400/50"
+            />
+            <div className="mt-3 flex gap-2">
+              <button
+                type="button"
+                disabled={mediaFusionManifestBusy || !mediaFusionManifestInput.trim()}
+                className="rounded-lg border border-white/10 px-3 py-2 text-[11px] text-white hover:bg-white/5 disabled:opacity-40"
+                onClick={() => {
+                  const manifestUrl = mediaFusionManifestInput.trim();
+                  if (!manifestUrl) return;
+                  setMediaFusionManifestBusy(true);
+                  setMediaFusionManifestMsg(null);
+                  void verifyStremioAddonManifest(manifestUrl)
+                    .then((result) => setMediaFusionManifestMsg(`${result.name ?? "MediaFusion"} is compatible.`))
+                    .catch((error: { response?: { data?: { error?: string } } }) =>
+                      setMediaFusionManifestMsg(error.response?.data?.error ?? "Could not verify MediaFusion."),
+                    )
+                    .finally(() => setMediaFusionManifestBusy(false));
+                }}
+              >
+                Verify
+              </button>
+              <button
+                type="button"
+                disabled={mediaFusionManifestBusy || !mediaFusionManifestInput.trim()}
+                className="rounded-lg bg-fuchsia-500 px-3 py-2 text-[11px] font-semibold text-black hover:bg-fuchsia-400 disabled:opacity-40"
+                onClick={() => {
+                  const mediaFusionAddonManifestUrl = mediaFusionManifestInput.trim();
+                  if (!mediaFusionAddonManifestUrl) return;
+                  setMediaFusionManifestBusy(true);
+                  setMediaFusionManifestMsg(null);
+                  void verifyStremioAddonManifest(mediaFusionAddonManifestUrl)
+                    .then(() => saveSettings({ mediaFusionAddonManifestUrl }))
+                    .then(() => {
+                      setMediaFusionManifestMsg("MediaFusion saved.");
+                      setMediaFusionManifestInput("");
+                      refetchSettings();
+                    })
+                    .catch((error: { response?: { data?: { error?: string } } }) =>
+                      setMediaFusionManifestMsg(error.response?.data?.error ?? "Could not save MediaFusion."),
+                    )
+                    .finally(() => setMediaFusionManifestBusy(false));
+                }}
+              >
+                {mediaFusionManifestBusy ? "Checking…" : "Verify & save"}
+              </button>
+            </div>
+            {mediaFusionManifestMsg ? <p className="mt-2 text-[11px] text-pitflix-muted">{mediaFusionManifestMsg}</p> : null}
+
+            <div className="my-5 border-t border-white/[0.07]" />
+            <h3 className="mb-1 text-xs font-semibold text-emerald-300">Magnetio</h3>
+            <p className="mb-2 text-[10px] text-pitflix-subtle">
+              Magnetio searches many public torrent indexers and returns P2P hashes. Its public service can be
+              intermittent; generate another manifest at{" "}
+              <a
+                href="https://magnetio.peterdsp.dev/configure"
+                target="_blank"
+                rel="noreferrer"
+                className="text-emerald-300 hover:underline"
+              >
+                Magnetio Configure
+              </a>
+              .
+            </p>
+            <p className="mb-2 truncate text-[10px] text-pitflix-subtle" title={data?.magnetioAddonManifestUrl ?? ""}>
+              Active: {data?.magnetioAddonManifestUrl ?? "Default Magnetio P2P manifest"}
+            </p>
+            <input
+              value={magnetioManifestInput}
+              onChange={(event) => setMagnetioManifestInput(event.target.value)}
+              placeholder={data?.magnetioAddonManifestUrl ?? "https://…/manifest.json"}
+              className="w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-xs text-white outline-none placeholder:text-white/25 focus:border-emerald-400/50"
+            />
+            <div className="mt-3 flex gap-2">
+              <button
+                type="button"
+                disabled={magnetioManifestBusy || !magnetioManifestInput.trim()}
+                className="rounded-lg border border-white/10 px-3 py-2 text-[11px] text-white hover:bg-white/5 disabled:opacity-40"
+                onClick={() => {
+                  const manifestUrl = magnetioManifestInput.trim();
+                  if (!manifestUrl) return;
+                  setMagnetioManifestBusy(true);
+                  setMagnetioManifestMsg(null);
+                  void verifyStremioAddonManifest(manifestUrl)
+                    .then((result) => setMagnetioManifestMsg(`${result.name ?? "Magnetio"} is compatible.`))
+                    .catch((error: { response?: { data?: { error?: string } } }) =>
+                      setMagnetioManifestMsg(error.response?.data?.error ?? "Could not verify Magnetio."),
+                    )
+                    .finally(() => setMagnetioManifestBusy(false));
+                }}
+              >
+                Verify
+              </button>
+              <button
+                type="button"
+                disabled={magnetioManifestBusy || !magnetioManifestInput.trim()}
+                className="rounded-lg bg-emerald-500 px-3 py-2 text-[11px] font-semibold text-black hover:bg-emerald-400 disabled:opacity-40"
+                onClick={() => {
+                  const magnetioAddonManifestUrl = magnetioManifestInput.trim();
+                  if (!magnetioAddonManifestUrl) return;
+                  setMagnetioManifestBusy(true);
+                  setMagnetioManifestMsg(null);
+                  void verifyStremioAddonManifest(magnetioAddonManifestUrl)
+                    .then(() => saveSettings({ magnetioAddonManifestUrl }))
+                    .then(() => {
+                      setMagnetioManifestMsg("Magnetio saved.");
+                      setMagnetioManifestInput("");
+                      refetchSettings();
+                    })
+                    .catch((error: { response?: { data?: { error?: string } } }) =>
+                      setMagnetioManifestMsg(error.response?.data?.error ?? "Could not save Magnetio."),
+                    )
+                    .finally(() => setMagnetioManifestBusy(false));
+                }}
+              >
+                {magnetioManifestBusy ? "Checking…" : "Verify & save"}
+              </button>
+            </div>
+            {magnetioManifestMsg ? <p className="mt-2 text-[11px] text-pitflix-muted">{magnetioManifestMsg}</p> : null}
+
+            <div className="my-5 border-t border-white/[0.07]" />
+            <h3 className="mb-1 text-xs font-semibold text-sky-300">Meteor</h3>
+            <p className="mb-2 text-[10px] text-pitflix-subtle">
+              Defaults to P2P files up to 3 GiB, excluding samples and junk.{" "}
+              <a href="https://meteorfortheweebs.midnightignite.me/stremio/configure"
+                target="_blank" rel="noreferrer" className="underline">Configure Meteor</a>
+            </p>
+            <p className="mb-2 truncate text-[10px] text-pitflix-subtle">
+              Active: {data?.meteorAddonManifestUrl?.split("/")[2] ?? "Default Meteor P2P manifest"}
+            </p>
+            <input
+              aria-label="Meteor manifest URL"
+              value={meteorManifestInput}
+              onChange={(event) => setMeteorManifestInput(event.target.value)}
+              placeholder="https://…/manifest.json"
+              className="w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-xs text-white outline-none placeholder:text-white/25 focus:border-sky-400/50"
+            />
+            <div className="mt-3 flex gap-2">
+              {(["Verify", "Verify & save", "Reset to default"] as const).map((action) => (
+                <button
+                  key={action}
+                  type="button"
+                  disabled={meteorManifestBusy || (action !== "Reset to default" && !meteorManifestInput.trim())}
+                  className="rounded-lg border border-white/10 px-3 py-2 text-[11px] text-white hover:bg-white/5 disabled:opacity-40"
+                  onClick={async () => {
+                    const url = action === "Reset to default" ? "" : meteorManifestInput.trim();
+                    setMeteorManifestBusy(true);
+                    setMeteorManifestMsg(null);
+                    try {
+                      if (url) {
+                        const result = await verifyStremioAddonManifest(url);
+                        if (action === "Verify") {
+                          setMeteorManifestMsg((result.name ?? "Meteor") + " is compatible.");
+                          return;
+                        }
+                      }
+                      await saveSettings({ meteorAddonManifestUrl: url });
+                      setMeteorManifestInput("");
+                      setMeteorManifestMsg(url ? "Meteor saved." : "Meteor reset to default.");
+                      void refetchSettings();
+                      void queryClient.invalidateQueries({ queryKey: ["stremio-addon", "meteor"] });
+                    } catch {
+                      setMeteorManifestMsg("Could not " + action.toLowerCase() + ". Check the Meteor manifest and try again.");
+                    } finally {
+                      setMeteorManifestBusy(false);
+                    }
+                  }}
+                >{action}</button>
+              ))}
+            </div>
+            {meteorManifestMsg ? <p className="mt-2 text-[11px] text-pitflix-muted">{meteorManifestMsg}</p> : null}
           </section>
 
           <section className="rounded-2xl border border-white/[0.09] bg-pitflix-surface/50 shadow-xl shadow-black/30 backdrop-blur-sm overflow-hidden">

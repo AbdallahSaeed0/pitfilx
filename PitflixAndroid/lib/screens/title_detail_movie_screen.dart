@@ -12,6 +12,7 @@ import '../services/session_stats_store.dart';
 import '../utils/favorites.dart';
 import '../utils/reactions.dart';
 import '../utils/title_actions_sheet.dart';
+import '../widgets/add_to_list_sheet.dart';
 import '../widgets/friend_avatar.dart';
 import '../widgets/widgets.dart';
 import 'actor_screen.dart';
@@ -356,7 +357,7 @@ class _TitleDetailMovieScreenState extends State<TitleDetailMovieScreen> {
               gradientSeed: t.gradientSeed,
               imageUrl: TmdbService.backdropUrl(t.backdropPath),
               posterUrl: TmdbService.posterUrl(t.posterPath),
-              height: 220,
+              height: 300,
               isFavorite: _isFavorite,
               onFavoriteToggled: _toggleFavorite,
               onMorePressed: () => showTitleActionsSheet(
@@ -422,63 +423,74 @@ class _TitleDetailMovieScreenState extends State<TitleDetailMovieScreen> {
                         ),
                       )
                     else
-                      SizedBox(
-                        width: double.infinity,
-                        // The rewatch count used to sit in a permanent row under this button. It's
-                        // now behind a long-press: it's a number you occasionally want to check or
-                        // correct, not something worth a line of chrome on every visit.
-                        child: GestureDetector(
-                          onLongPress: _watched ? _openRewatchCountSheet : null,
-                          child: ElevatedButton(
-                            onPressed: _openReviewSheet,
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: AppColors.buttonPurple,
-                              padding: const EdgeInsets.symmetric(vertical: 14),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              elevation: 0,
-                            ),
-                            child: Text(
-                              _watched ? 'REWATCH' : 'WATCH',
-                              style: AppTextStyles.bebas(
-                                fontSize: 20,
-                                letterSpacing: 0.12,
-                                color: AppColors.textPrimary,
+                      Row(
+                        children: [
+                          Expanded(
+                            // The rewatch count used to sit in a permanent row
+                            // under this button. It's behind a long-press: a
+                            // number you occasionally want to check or correct,
+                            // not something worth a line of chrome every visit.
+                            child: GestureDetector(
+                              onLongPress: _watched
+                                  ? _openRewatchCountSheet
+                                  : null,
+                              child: SizedBox(
+                                height: 52,
+                                child: FilledButton.icon(
+                                  onPressed: _openReviewSheet,
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: AppColors.brand,
+                                    foregroundColor: AppColors.textPrimary,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(14),
+                                    ),
+                                    textStyle: AppTextStyles.dmSans(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  icon: Icon(
+                                    _watched
+                                        ? Icons.replay_rounded
+                                        : Icons.check_rounded,
+                                    size: 20,
+                                  ),
+                                  label: Text(
+                                    _watched ? 'Log a rewatch' : 'Log this watch',
+                                  ),
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                      ),
-                    if (_watched && (_rating > 0 || _reaction != null)) ...[
-                      const SizedBox(height: 14),
-                      Row(
-                        children: [
-                          if (_rating > 0) ...[
-                            const Icon(
-                              Icons.star_rounded,
-                              size: 15,
-                              color: AppColors.star,
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              '$_rating',
-                              style: AppTextStyles.dmSans(
-                                fontSize: 12,
-                                color: AppColors.star,
+                          const SizedBox(width: 10),
+                          Material(
+                            color: AppColors.bgRaised,
+                            borderRadius: BorderRadius.circular(14),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(14),
+                              onTap: () => showAddToListSheet(context, t),
+                              child: const SizedBox(
+                                width: 52,
+                                height: 52,
+                                child: Icon(
+                                  Icons.playlist_add_rounded,
+                                  color: AppColors.textPrimary,
+                                  semanticLabel: 'Add to list',
+                                ),
                               ),
                             ),
-                            const SizedBox(width: 14),
-                          ],
-                          if (_reaction != null)
-                            Text(
-                              '${_reactionEmoji(_reaction!) ?? ''} $_reaction',
-                              style: AppTextStyles.dmSans(
-                                fontSize: 12,
-                                color: AppColors.textSecondary,
-                              ),
-                            ),
+                          ),
                         ],
+                      ),
+                    if (_watched) ...[
+                      const SizedBox(height: 12),
+                      _YourRatingCard(
+                        rating: _rating,
+                        reaction: _reaction == null
+                            ? null
+                            : '${_reactionEmoji(_reaction!) ?? ''} $_reaction'
+                                  .trim(),
+                        onTap: _openReviewSheet,
                       ),
                     ],
                     if (_review.isNotEmpty) ...[
@@ -487,19 +499,17 @@ class _TitleDetailMovieScreenState extends State<TitleDetailMovieScreen> {
                       const SizedBox(height: 8),
                       Container(
                         width: double.infinity,
-                        padding: const EdgeInsets.all(14),
+                        padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(
                           color: AppColors.bgCard,
-                          borderRadius: BorderRadius.circular(
-                            AppSpacing.cardRadiusMin,
-                          ),
+                          borderRadius: BorderRadius.circular(16),
                         ),
                         child: Text(
                           _review,
                           style: AppTextStyles.dmSans(
-                            fontSize: 13,
-                            height: 1.5,
-                            color: Colors.white.withValues(alpha: 0.75),
+                            fontSize: 15,
+                            height: 1.55,
+                            color: const Color(0xFFB5B5B5),
                           ),
                         ),
                       ),
@@ -608,6 +618,82 @@ class _RevealSection extends StatelessWidget {
   }
 }
 
+/// "Your rating" card under the log button once the movie is watched — five
+/// stars plus the picked reaction; tapping reopens the review sheet.
+class _YourRatingCard extends StatelessWidget {
+  final int rating;
+  final String? reaction;
+  final VoidCallback onTap;
+
+  const _YourRatingCard({
+    required this.rating,
+    required this.reaction,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final r = rating.clamp(0, 5);
+    return Material(
+      color: AppColors.bgCard,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Your rating',
+                      style: AppTextStyles.dmSans(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      reaction ?? (r == 0 ? 'Tap to rate' : 'Watched'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTextStyles.dmSans(
+                        fontSize: 13,
+                        color: AppColors.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Semantics(
+                label: '$r out of 5 stars',
+                child: ExcludeSemantics(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (var i = 1; i <= 5; i++)
+                        Icon(
+                          Icons.star_rounded,
+                          size: 24,
+                          color: i <= r
+                              ? AppColors.star
+                              : AppColors.borderInput,
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Which friends (+ maybe you, from another device/session) have
 /// watched/rated this movie — one row per person, star rating shown when
 /// they rated it, a plain "Watched" tag otherwise.
@@ -621,12 +707,15 @@ class _FriendActivitySection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('FRIENDS', style: AppTextStyles.sectionLabel()),
-        const SizedBox(height: 8),
+        Text(
+          'Friends who watched',
+          style: AppTextStyles.bebas(fontSize: 26, letterSpacing: 0.02),
+        ),
+        const SizedBox(height: 10),
         Container(
           decoration: BoxDecoration(
             color: AppColors.bgCard,
-            borderRadius: BorderRadius.circular(AppSpacing.cardRadiusMin),
+            borderRadius: BorderRadius.circular(16),
           ),
           child: Column(
             children: [
@@ -635,11 +724,11 @@ class _FriendActivitySection extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 14,
-                    vertical: 10,
+                    vertical: 12,
                   ),
                   child: Row(
                     children: [
-                      FriendAvatar(profile: items[i].profile, size: 32),
+                      FriendAvatar(profile: items[i].profile, size: 40),
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
@@ -647,7 +736,7 @@ class _FriendActivitySection extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: AppTextStyles.dmSans(
-                            fontSize: 13,
+                            fontSize: 14,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -676,7 +765,7 @@ class _FriendActivitySection extends StatelessWidget {
                         Text(
                           'Watched',
                           style: AppTextStyles.dmSans(
-                            fontSize: 11,
+                            fontSize: 12,
                             color: AppColors.textMuted,
                           ),
                         ),

@@ -57,6 +57,12 @@ class _HomeScreenState extends State<HomeScreen> {
   /// seconds until the next reload catches up.
   final Set<int> _recentlyDroppedIds = {};
 
+  /// Next episode + episode counts per Currently Watching show, kept beside
+  /// the [TitleItem]s (which only carry display strings) so the Up Next hero
+  /// can mark the exact next episode watched.
+  final Map<int, ({int? season, int? episode, int watched, int? total})>
+  _upNextInfo = {};
+
   List<TitleItem> _excludeDropped(List<TitleItem> items) => items
       .where((t) => t.tmdbId == null || !_recentlyDroppedIds.contains(t.tmdbId))
       .toList();
@@ -250,6 +256,12 @@ class _HomeScreenState extends State<HomeScreen> {
     // Mirrors desktop's Up Next card: a "SxxExx" corner badge for the actual
     // next episode, plus a "watched / total eps" subtitle for progress —
     // desktop shows both, not one string standing in for the other.
+    _upNextInfo[tmdbId] = (
+      season: nextSeason,
+      episode: nextEpisode,
+      watched: watchedCount,
+      total: totalEpisodes ?? _upNextInfo[tmdbId]?.total,
+    );
     final badge = (nextSeason != null && nextEpisode != null)
         ? 'S${nextSeason.toString().padLeft(2, '0')}E${nextEpisode.toString().padLeft(2, '0')}'
         : null;
@@ -323,6 +335,26 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  /// The first (most recently watched) Currently Watching show as a hero,
+  /// or null while loading / on error / when nothing is in progress.
+  Widget? _buildUpNextHero() {
+    final items = _currentlyWatching;
+    if (_currentlyWatchingError != null || items == null || items.isEmpty) {
+      return null;
+    }
+    final first = items.first;
+    final info = first.tmdbId == null ? null : _upNextInfo[first.tmdbId!];
+    return UpNextHero(
+      key: ValueKey('up-next-${first.tmdbId}'),
+      item: first,
+      nextSeason: info?.season,
+      nextEpisode: info?.episode,
+      watchedCount: info?.watched ?? 0,
+      totalEpisodes: info?.total,
+      onOpen: () => _openTitle(first),
+    );
+  }
+
   void _openLists() {
     Navigator.of(
       context,
@@ -369,6 +401,12 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final isShows = _tab == 0;
+    final hero = isShows ? _buildUpNextHero() : null;
+    // The hero shows Currently Watching's first show, so the row below it
+    // starts from the second.
+    final restWatching = hero != null
+        ? _currentlyWatching!.skip(1).toList()
+        : null;
     return Scaffold(
       backgroundColor: AppColors.bgBase,
       body: SafeArea(
@@ -383,19 +421,16 @@ class _HomeScreenState extends State<HomeScreen> {
                   const AnimatedWordmark(fontSize: 26, loop: true),
                   Row(
                     children: [
-                      GestureDetector(
+                      _HeaderIconButton(
+                        icon: Icons.search_rounded,
+                        semanticLabel: 'Search',
                         onTap: () => Navigator.of(context).push(
                           MaterialPageRoute(
                             builder: (_) => const SearchScreen(),
                           ),
                         ),
-                        child: const Icon(
-                          Icons.search,
-                          color: AppColors.textMuted,
-                          size: 22,
-                        ),
                       ),
-                      const SizedBox(width: 16),
+                      const SizedBox(width: 8),
                       GestureDetector(
                         onTap: () => Navigator.of(context).push(
                           MaterialPageRoute(
@@ -407,15 +442,14 @@ class _HomeScreenState extends State<HomeScreen> {
                           builder: (context, items, _) => Stack(
                             clipBehavior: Clip.none,
                             children: [
-                              const Icon(
-                                Icons.notifications_none,
-                                color: AppColors.textMuted,
-                                size: 22,
+                              const _HeaderIconButton(
+                                icon: Icons.notifications_none_rounded,
+                                semanticLabel: 'Notifications',
                               ),
                               if (items.isNotEmpty)
                                 Positioned(
-                                  right: -3,
-                                  top: -3,
+                                  right: 2,
+                                  top: 2,
                                   child: Container(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 4,
@@ -425,7 +459,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                       minWidth: 14,
                                     ),
                                     decoration: const BoxDecoration(
-                                      color: AppColors.accent,
+                                      color: AppColors.brand,
                                       shape: BoxShape.circle,
                                     ),
                                     child: Text(
@@ -434,7 +468,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                       style: AppTextStyles.dmSans(
                                         fontSize: 9,
                                         fontWeight: FontWeight.w700,
-                                        color: AppColors.bgBase,
+                                        color: AppColors.textPrimary,
                                       ),
                                     ),
                                   ),
@@ -443,14 +477,14 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 16),
+                      const SizedBox(width: 8),
                       GestureDetector(
                         onTap: widget.onAvatarTap,
                         child: ValueListenableBuilder<String?>(
                           valueListenable: ProfilePhotoStore.avatarUrl,
                           builder: (context, avatarUrl, _) => Container(
-                            width: 28,
-                            height: 28,
+                            width: 40,
+                            height: 40,
                             clipBehavior: Clip.antiAlias,
                             decoration: const BoxDecoration(
                               color: AppColors.avatarBg,
@@ -477,13 +511,6 @@ class _HomeScreenState extends State<HomeScreen> {
               tabs: const ['Shows', 'Movies'],
               activeIndex: _tab,
               onChanged: (i) => setState(() => _tab = i),
-            ),
-            ValueListenableBuilder<List<RatePromptItem>>(
-              valueListenable: RatePromptStore.items,
-              builder: (context, items, _) {
-                if (items.isEmpty) return const SizedBox.shrink();
-                return _RatePromptBanner(item: items.first);
-              },
             ),
             Expanded(
               // Swipe left/right to switch the Shows/Movies tab — only wins
@@ -513,12 +540,21 @@ class _HomeScreenState extends State<HomeScreen> {
                     _loadComingSoon(),
                   ]),
                   child: ListView(
-                    padding: const EdgeInsets.only(top: 18, bottom: 24),
+                    padding: EdgeInsets.only(
+                      top: hero != null ? 0 : 18,
+                      bottom: 24,
+                    ),
                     children: isShows
                         ? [
+                            if (hero != null) ...[
+                              hero,
+                              const SizedBox(height: AppSpacing.sectionGap),
+                            ],
+                            if (restWatching == null ||
+                                restWatching.isNotEmpty) ...[
                             _PosterRow(
                               title: 'Currently Watching',
-                              items: _currentlyWatching,
+                              items: restWatching ?? _currentlyWatching,
                               errorText: _currentlyWatchingError,
                               onRetry: _loadCurrentlyWatching,
                               showProgress: true,
@@ -530,6 +566,7 @@ class _HomeScreenState extends State<HomeScreen> {
                               onDropped: _onTitleDropped,
                             ),
                             const SizedBox(height: AppSpacing.sectionGap),
+                            ],
                             _PosterRow(
                               title: 'Next Episodes',
                               items: _nextEpisodes,
@@ -776,74 +813,35 @@ class _PosterRow extends StatelessWidget {
   }
 }
 
-/// Dismissible "you just watched this, wanna rate it?" strip for the single
-/// newest pending item — the rest live in NotificationsScreen (bell icon
-/// above). Rating or dismissing removes it from RatePromptStore immediately,
-/// which lets the next-newest item (if any) take its place here.
-class _RatePromptBanner extends StatelessWidget {
-  final RatePromptItem item;
+/// 40px round icon button for Home's top bar.
+class _HeaderIconButton extends StatelessWidget {
+  final IconData icon;
+  final String semanticLabel;
+  final VoidCallback? onTap;
 
-  const _RatePromptBanner({required this.item});
-
-  Future<void> _rate(int rating) async {
-    switch (item.type) {
-      case RatePromptType.movie:
-        await UserLibraryService.setTitleRating(item.tmdbId, 'movie', rating);
-      case RatePromptType.series:
-        await UserLibraryService.setTitleRating(item.tmdbId, 'series', rating);
-      case RatePromptType.episode:
-        await UserLibraryService.setEpisodeRating(
-          item.tmdbId,
-          item.season!,
-          item.episodeNumber!,
-          rating,
-        );
-    }
-    RatePromptStore.remove(item.key);
-  }
-
-  void _dismiss() {
-    AppSettings.dismissRatePrompt(item.key);
-    RatePromptStore.remove(item.key);
-  }
+  const _HeaderIconButton({
+    required this.icon,
+    required this.semanticLabel,
+    this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.fromLTRB(
-        AppSpacing.screenPadding,
-        12,
-        AppSpacing.screenPadding,
-        0,
+    final button = Container(
+      width: 40,
+      height: 40,
+      decoration: const BoxDecoration(
+        color: AppColors.bgRaised,
+        shape: BoxShape.circle,
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: AppColors.bgCard,
-        borderRadius: BorderRadius.circular(AppSpacing.cardRadiusMax),
-        border: Border.all(color: AppColors.accent.withValues(alpha: 0.3)),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  'You just watched "${item.displayLabel}" — wanna rate it?',
-                  style: AppTextStyles.dmSans(fontSize: 12),
-                ),
-                const SizedBox(height: 6),
-                StarRating(rating: 0, max: 5, size: 18, onChanged: _rate),
-              ],
-            ),
-          ),
-          IconButton(
-            onPressed: _dismiss,
-            icon: const Icon(Icons.close, size: 16, color: AppColors.textMuted),
-          ),
-        ],
+      child: Icon(
+        icon,
+        size: 21,
+        color: AppColors.textPrimary,
+        semanticLabel: semanticLabel,
       ),
     );
+    if (onTap == null) return button;
+    return GestureDetector(onTap: onTap, child: button);
   }
 }

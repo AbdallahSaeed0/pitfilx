@@ -1,5 +1,6 @@
 import '../models/title_item.dart';
 import 'mdblist_service.dart';
+import 'tmdb_service.dart';
 
 /// Assembles the multi-platform ratings map `RatingsRow` expects
 /// (`tmdbRating`, `imdbRating`, `rtCritics`, `rtAudience`, `metacritic`,
@@ -33,9 +34,18 @@ abstract class RatingsService {
       if (tmdbRating > 0) 'tmdbRating': tmdbRating,
     };
     try {
-      // MDBList accepts a bare TMDB id directly (`tm=`) — no need to resolve
-      // an IMDb id first via a separate TMDB round trip before this call.
-      final mdb = await MdbListService.fetchRatings(tmdbId: tmdbId);
+      // Movies: MDBList takes the TMDB id directly (`tm=`). Shows: `tm=` is
+      // read as a movie id (wrong title or nothing), so resolve the IMDb id
+      // through TMDB first and look that up instead.
+      var mdb = kind == TitleKind.show
+          ? null
+          : await MdbListService.fetchRatings(tmdbId: tmdbId);
+      if (kind == TitleKind.show) {
+        final imdbId = await TmdbService.fetchImdbId(tmdbId, kind);
+        if (imdbId != null) {
+          mdb = await MdbListService.fetchRatings(imdbId: imdbId);
+        }
+      }
       if (mdb?.imdbScore != null) {
         result['imdbRating'] = mdb!.imdbScore!.toStringAsFixed(1);
       }
@@ -54,7 +64,11 @@ abstract class RatingsService {
     } catch (_) {
       // Falls back to whatever's already in `result` (TMDB score alone).
     }
-    _cache[cacheKey] = (value: result, at: DateTime.now());
+    // Not cached when empty — a miss (no key yet, offline, rate-limited)
+    // shouldn't hide ratings for the next 30 minutes.
+    if (result.isNotEmpty) {
+      _cache[cacheKey] = (value: result, at: DateTime.now());
+    }
     return result;
   }
 }

@@ -16,23 +16,28 @@ class FilterChipPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        decoration: BoxDecoration(
-          color: active ? AppColors.accent : AppColors.border,
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: Text(
-          label,
-          style: AppTextStyles.dmSans(
-            fontSize: 12,
-            fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-            // Active chip bg is white — needs dark text to stay legible.
-            color: active
-                ? AppColors.bgBase
-                : Colors.white.withValues(alpha: 0.45),
+    return Semantics(
+      button: true,
+      selected: active,
+      child: GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          height: 36,
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          decoration: BoxDecoration(
+            color: active ? AppColors.textPrimary : AppColors.bgRaised,
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: Text(
+            label,
+            style: AppTextStyles.dmSans(
+              fontSize: 14,
+              fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+              // Active chip bg is white — needs dark text to stay legible.
+              color: active ? AppColors.bgBase : const Color(0xFFD4D4D4),
+            ),
           ),
         ),
       ),

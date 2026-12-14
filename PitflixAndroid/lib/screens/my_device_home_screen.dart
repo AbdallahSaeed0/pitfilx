@@ -116,13 +116,41 @@ class _MyDeviceHomeScreenState extends State<MyDeviceHomeScreen> {
         child: Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
               child: Row(
                 children: [
                   Expanded(
-                    child: Text(
-                      'My Device',
-                      style: AppTextStyles.bebas(fontSize: 26, letterSpacing: 0.14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'My Device',
+                          style: AppTextStyles.bebas(
+                            fontSize: 44,
+                            letterSpacing: 0.01,
+                          ),
+                        ),
+                        if (MyDeviceSettings.enabled.value && _hasPermission)
+                          ValueListenableBuilder<List<MyDeviceFolder>>(
+                            valueListenable: MyDeviceScanner.folders,
+                            builder: (context, folders, _) {
+                              if (folders.isEmpty) {
+                                return const SizedBox.shrink();
+                              }
+                              final videos = folders.fold<int>(
+                                0,
+                                (n, f) => n + f.videoCount,
+                              );
+                              return Text(
+                                '${folders.length} folder${folders.length == 1 ? '' : 's'} · $videos video${videos == 1 ? '' : 's'}',
+                                style: AppTextStyles.dmSans(
+                                  fontSize: 13,
+                                  color: AppColors.textMuted,
+                                ),
+                              );
+                            },
+                          ),
+                      ],
                     ),
                   ),
                   if (MyDeviceSettings.enabled.value && _hasPermission)
@@ -131,29 +159,24 @@ class _MyDeviceHomeScreenState extends State<MyDeviceHomeScreen> {
                       builder: (context, excluded, _) => excluded.isEmpty
                           ? const SizedBox.shrink()
                           : Padding(
-                              padding: const EdgeInsets.only(right: 12),
-                              child: GestureDetector(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: _RoundIconButton(
+                                icon: Icons.visibility_off_outlined,
+                                semanticLabel: 'Hidden folders',
                                 onTap: _openHiddenFoldersSheet,
-                                child: const Icon(
-                                  Icons.visibility_off_outlined,
-                                  color: AppColors.textMuted,
-                                ),
                               ),
                             ),
                     ),
                   if (MyDeviceSettings.enabled.value && _hasPermission)
                     ValueListenableBuilder<MyDeviceScanStatus>(
                       valueListenable: MyDeviceScanner.status,
-                      builder: (context, status, _) => GestureDetector(
+                      builder: (context, status, _) => _RoundIconButton(
+                        icon: Icons.refresh_rounded,
+                        semanticLabel: 'Rescan videos',
+                        dimmed: status == MyDeviceScanStatus.scanning,
                         onTap: status == MyDeviceScanStatus.scanning
                             ? null
                             : MyDeviceScanner.rescan,
-                        child: Icon(
-                          Icons.refresh,
-                          color: status == MyDeviceScanStatus.scanning
-                              ? AppColors.textFaint
-                              : AppColors.textMuted,
-                        ),
                       ),
                     ),
                 ],
@@ -269,9 +292,9 @@ class _MyDeviceHomeScreenState extends State<MyDeviceHomeScreen> {
                   padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
                   gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: 2,
-                    crossAxisSpacing: 12,
-                    mainAxisSpacing: 16,
-                    childAspectRatio: 0.78,
+                    crossAxisSpacing: 10,
+                    mainAxisSpacing: 10,
+                    childAspectRatio: 0.86,
                   ),
                   itemCount: folders.length,
                   itemBuilder: (context, i) => _FolderCard(
@@ -412,38 +435,55 @@ class _FolderCard extends StatelessWidget {
         ),
       ),
       onLongPress: () => onHidden(folder),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(AppSpacing.cardRadiusMax),
-              child: Container(
-                color: AppColors.bgCard,
-                child: folder.firstVideoId == null
-                    ? const Center(
-                        child: Icon(
-                          Icons.folder_outlined,
-                          color: AppColors.textFaint,
-                          size: 32,
-                        ),
-                      )
-                    : _FolderThumbnail(assetId: folder.firstVideoId!),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(16),
+        child: ColoredBox(
+          color: AppColors.bgCard,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: ColoredBox(
+                  color: AppColors.bgRaised,
+                  child: folder.firstVideoId == null
+                      ? const Center(
+                          child: Icon(
+                            Icons.folder_outlined,
+                            color: AppColors.textFaint,
+                            size: 32,
+                          ),
+                        )
+                      : _FolderThumbnail(assetId: folder.firstVideoId!),
+                ),
               ),
-            ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      folder.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTextStyles.dmSans(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${folder.videoCount} video${folder.videoCount == 1 ? '' : 's'}',
+                      style: AppTextStyles.dmSans(
+                        fontSize: 12,
+                        color: AppColors.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 6),
-          Text(
-            folder.name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: AppTextStyles.dmSans(fontSize: 13, fontWeight: FontWeight.w600),
-          ),
-          Text(
-            '${folder.videoCount} video${folder.videoCount == 1 ? '' : 's'}',
-            style: AppTextStyles.dmSans(fontSize: 11, color: AppColors.textMuted),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -497,6 +537,46 @@ class MyDeviceSettingsLink extends StatelessWidget {
           fontSize: 13,
           fontWeight: FontWeight.w600,
           color: AppColors.accent,
+        ),
+      ),
+    );
+  }
+}
+
+
+/// 44px round header button (redesign).
+class _RoundIconButton extends StatelessWidget {
+  final IconData icon;
+  final String semanticLabel;
+  final VoidCallback? onTap;
+  final bool dimmed;
+
+  const _RoundIconButton({
+    required this.icon,
+    required this.semanticLabel,
+    required this.onTap,
+    this.dimmed = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: semanticLabel,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          width: 44,
+          height: 44,
+          decoration: const BoxDecoration(
+            color: AppColors.bgRaised,
+            shape: BoxShape.circle,
+          ),
+          child: Icon(
+            icon,
+            size: 20,
+            color: dimmed ? AppColors.textFaint : AppColors.textPrimary,
+          ),
         ),
       ),
     );

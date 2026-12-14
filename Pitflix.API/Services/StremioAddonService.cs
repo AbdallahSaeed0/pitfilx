@@ -23,8 +23,29 @@ public sealed record StremioAddonStream(
 public sealed class StremioAddonService
 {
     public const string DefaultManifestUrl = "https://torrentio.strem.fun/manifest.json";
-    public const string DefaultCometManifestUrl = "https://comet.stremio.ru/manifest.json";
-    public const string LegacyCometManifestUrl = "https://comet.elfhosted.com/manifest.json";
+    // Comet moved to comet.feels.legal (Dec 2026); comet.stremio.ru now only 301s there.
+    public const string DefaultCometManifestUrl = "https://comet.feels.legal/manifest.json";
+    public const string DefaultMediaFusionManifestUrl =
+        "https://mediafusionfortheweebs.midnightignite.me/manifest.json";
+    public const string DefaultMagnetioManifestUrl =
+        "https://magnetio.peterdsp.dev/sort=qualityseeders|limit=20|prewarm=1|prewarmLimit=3|p2pFallback=1|subtitleLanguages=en/manifest.json";
+    public static readonly string DefaultMeteorManifestUrl =
+        "https://meteorfortheweebs.midnightignite.me/" +
+        Microsoft.AspNetCore.WebUtilities.WebEncoders.Base64UrlEncode(
+            """{"allowP2P":true,"maxSizeBytes":3221225472,"removeSamples":true,"removeTrash":true}"""u8.ToArray()) +
+        "/manifest.json";
+
+    /// <summary>Old public Comet hosts: a saved setting pointing at one is upgraded to the default.</summary>
+    private static readonly string[] LegacyCometManifestUrls =
+    [
+        "https://comet.elfhosted.com/manifest.json",
+        "https://comet.stremio.ru/manifest.json",
+    ];
+
+    public static bool IsLegacyCometManifestUrl(string? url) =>
+        url != null && LegacyCometManifestUrls.Contains(url.Trim(), StringComparer.OrdinalIgnoreCase);
+
+    private const int MaxRedirects = 3;
 
     private static readonly Regex SizeRegex = new(
         @"(?<value>\d+(?:\.\d+)?)\s*(?<unit>GB|MB|TB)\b",
@@ -131,7 +152,26 @@ public sealed class StremioAddonService
         }
     }
 
+    /// <summary>GET that follows a few redirects itself (addons move hosts — Comet did), re-checking
+    /// every hop with the same public-HTTPS / no-private-address rules as the original URL.</summary>
     private async Task<HttpResponseMessage> SendAsync(Uri uri, CancellationToken ct)
+    {
+        for (var hop = 0; ; hop++)
+        {
+            var res = await SendOnceAsync(uri, ct).ConfigureAwait(false);
+            var status = (int)res.StatusCode;
+            if (status is not (301 or 302 or 303 or 307 or 308) || hop >= MaxRedirects || res.Headers.Location is null)
+                return res;
+
+            var next = res.Headers.Location.IsAbsoluteUri ? res.Headers.Location : new Uri(uri, res.Headers.Location);
+            res.Dispose();
+            if (next.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(next.UserInfo))
+                throw new HttpRequestException("The addon redirected to a non-HTTPS URL.");
+            uri = next;
+        }
+    }
+
+    private async Task<HttpResponseMessage> SendOnceAsync(Uri uri, CancellationToken ct)
     {
         var addresses = await _resolveHost(uri.DnsSafeHost, ct).ConfigureAwait(false);
         if (addresses.Length == 0 || addresses.Any(IsPrivateAddress))
@@ -146,8 +186,10 @@ public sealed class StremioAddonService
 
     private static StremioAddonStream? MapStream(JsonElement stream)
     {
-        var title = FirstString(stream, "title", "description", "name")?.Trim() ?? "";
+        var title = FirstString(stream, "title")?.Trim() ?? "";
         var name = FirstString(stream, "name")?.Trim() ?? "";
+        var filename = BehaviorHintString(stream, "filename")?.Trim() ?? "";
+        var description = FirstString(stream, "description")?.Trim() ?? "";
         var directUrl = FirstString(stream, "url")?.Trim();
         var infoHash = FirstString(stream, "infoHash")?.Trim();
         if (!string.IsNullOrEmpty(infoHash) && !HashRegex.IsMatch(infoHash))
@@ -155,14 +197,24 @@ public sealed class StremioAddonService
         infoHash = infoHash?.ToLowerInvariant();
 
         int? fileIndex = null;
-        if (stream.TryGetProperty("fileIdx", out var idx) && idx.TryGetInt32(out var parsedIdx) && parsedIdx >= 0)
+        if (stream.TryGetProperty("fileIdx", out var idx) && idx.ValueKind == JsonValueKind.Number &&
+            idx.TryGetInt32(out var parsedIdx) && parsedIdx >= 0)
             fileIndex = parsedIdx;
 
-        if (string.IsNullOrEmpty(infoHash) && string.IsNullOrEmpty(directUrl))
+        if (string.IsNullOrEmpty(infoHash) && (string.IsNullOrEmpty(directUrl) ||
+            name.StartsWith("Donate to Meteor", StringComparison.OrdinalIgnoreCase)))
             return null;
 
-        var displayTitle = !string.IsNullOrEmpty(title) ? title : !string.IsNullOrEmpty(name) ? name : "Stremio stream";
-        var combined = $"{name}\n{title}";
+        var displayTitle = !string.IsNullOrEmpty(title)
+            ? title
+            : !string.IsNullOrEmpty(filename)
+                ? filename
+                : !string.IsNullOrEmpty(description)
+                    ? description
+                    : !string.IsNullOrEmpty(name)
+                        ? name
+                        : "Stremio stream";
+        var combined = $"{name}\n{title}\n{filename}\n{description}";
         if (combined.Contains("Non-debrid searches disabled", StringComparison.OrdinalIgnoreCase) ||
             combined.Contains("Direct torrent playback is disabled", StringComparison.OrdinalIgnoreCase))
             return null;
@@ -171,6 +223,10 @@ public sealed class StremioAddonService
         var quality = DetectQuality(combined);
         var format = DetectFormat(combined);
         var badges = DetectBadges(combined);
+        if (stream.TryGetProperty("behaviorHints", out var hints) && hints.ValueKind == JsonValueKind.Object &&
+            hints.TryGetProperty("seeders", out var seeds) && seeds.ValueKind == JsonValueKind.Number &&
+            seeds.TryGetInt32(out var count) && count >= 0)
+            badges.Add($"{count} seeds");
         var magnet = infoHash is null ? "" : BuildMagnet(infoHash, displayTitle, stream);
 
         return new StremioAddonStream(
@@ -182,6 +238,7 @@ public sealed class StremioAddonService
         if (stream.TryGetProperty("behaviorHints", out var hints) &&
             hints.ValueKind == JsonValueKind.Object &&
             hints.TryGetProperty("videoSize", out var videoSize) &&
+            videoSize.ValueKind == JsonValueKind.Number &&
             videoSize.TryGetInt64(out var bytes) &&
             bytes > 0)
         {
@@ -209,7 +266,7 @@ public sealed class StremioAddonService
         return "MKV";
     }
 
-    private static IReadOnlyList<string> DetectBadges(string text)
+    private static List<string> DetectBadges(string text)
     {
         var badges = new List<string>();
         AddBadge(@"\b(HEVC|x265|h\.?265)\b", "HEVC");
@@ -264,6 +321,16 @@ public sealed class StremioAddonService
             if (element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String)
                 return value.GetString();
         }
+        return null;
+    }
+
+    private static string? BehaviorHintString(JsonElement stream, string name)
+    {
+        if (stream.TryGetProperty("behaviorHints", out var hints) &&
+            hints.ValueKind == JsonValueKind.Object &&
+            hints.TryGetProperty(name, out var value) &&
+            value.ValueKind == JsonValueKind.String)
+            return value.GetString();
         return null;
     }
 

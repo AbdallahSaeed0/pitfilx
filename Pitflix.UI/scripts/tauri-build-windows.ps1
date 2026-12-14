@@ -28,7 +28,8 @@ if (-not (Test-Path $vcvars)) {
 }
 
 # Project-local target dir avoids flaky writes under %TEMP% (short paths / cleanup races).
-$targetDir = Join-Path $uiRoot ".cargo-tauri-target"
+# Set PITFLIX_CARGO_TARGET_DIR to build on another drive (e.g. D:\pitflix-build\cargo-target).
+$targetDir = if ($env:PITFLIX_CARGO_TARGET_DIR) { $env:PITFLIX_CARGO_TARGET_DIR } else { Join-Path $uiRoot ".cargo-tauri-target" }
 New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
 
 Write-Host "VS: $vsPath"

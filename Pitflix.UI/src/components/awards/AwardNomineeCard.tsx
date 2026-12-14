@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Clapperboard, Info, ListPlus, Loader2 } from "lucide-react";
+import { Bookmark, Check, Clapperboard, Eye, Info, Loader2, Play, Trophy } from "lucide-react";
 import { useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import type { TrailerCard } from "../../api/homeDiscover";
 import { browseTrailers } from "../../api/homeDiscover";
 import { getPosters } from "../../api/images";
@@ -22,6 +22,7 @@ import {
 import type { StreamingDetailsLocationState } from "../../pages/StreamingDetailsPage";
 import { resolveTmdbIdFromTitleYear } from "../../utils/awardNomineeResolve";
 import { toPosterSrc } from "../../utils/posterSrc";
+import { nomineeFilm, splitNomineeTitle, type NomineeParts } from "../../utils/awardStats";
 import { youtubeKeyFromWatchOrEmbedUrl } from "../../utils/youtubeUrl";
 
 export type AwardNomineeCardProps = {
@@ -29,6 +30,8 @@ export type AwardNomineeCardProps = {
   listIndex: number;
   ceremonyYear: number;
   libraryIndex?: LibraryTmdbIndex | null;
+  /** Film / credit split worked out from the whole ceremony (see `filmResolver`). */
+  parts?: NomineeParts;
 };
 
 function formatMediaType(raw: string) {
@@ -84,17 +87,20 @@ export function AwardNomineeCard({
   listIndex,
   ceremonyYear,
   libraryIndex,
+  parts,
 }: AwardNomineeCardProps) {
   const { title, mediaType, tmdbId: rawTmdbId, winner } = nominee;
+  /** "Person — Film" entries are looked up (TMDB, trailers, streams, lists) by the film. */
+  const lookupTitle = parts?.film ?? nomineeFilm(nominee);
   const qc = useQueryClient();
   const navigate = useNavigate();
   const kind = nomineeMediaKind(mediaType);
   const mtLabel = nomineeMediaTypeLabel(mediaType);
 
   const resolveQ = useQuery({
-    queryKey: ["award-resolve-tmdb", title, ceremonyYear, mtLabel],
-    queryFn: () => resolveTmdbIdFromTitleYear(title, ceremonyYear, mtLabel),
-    enabled: !rawTmdbId && title.trim().length >= 2,
+    queryKey: ["award-resolve-tmdb", lookupTitle, ceremonyYear, mtLabel],
+    queryFn: () => resolveTmdbIdFromTitleYear(lookupTitle, ceremonyYear, mtLabel),
+    enabled: !rawTmdbId && lookupTitle.trim().length >= 2,
     staleTime: 86_400_000,
     gcTime: 604_800_000,
   });
@@ -103,6 +109,7 @@ export function AwardNomineeCard({
   const posterSrc = useNomineePosterSrc(nominee, effectiveTmdbId);
 
   const [toast, setToast] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
   const [tvPick, setTvPick] = useState<{ imdbId: string } | null>(null);
   const [trailerCard, setTrailerCard] = useState<TrailerCard | null>(null);
 
@@ -117,7 +124,7 @@ export function AwardNomineeCard({
   const trailerMut = useMutation({
     mutationFn: async () => {
       let tid = effectiveTmdbId;
-      if (!tid) tid = await resolveTmdbIdFromTitleYear(title, ceremonyYear, mtLabel);
+      if (!tid) tid = await resolveTmdbIdFromTitleYear(lookupTitle, ceremonyYear, mtLabel);
       if (!tid) throw new Error("no-tmdb");
       const filter = kind === "tv" ? "tv" : "movie";
       const data = await getTrailersForTmdbTitle(tid, filter);
@@ -130,7 +137,7 @@ export function AwardNomineeCard({
           trailerTitle: data.primary?.title?.trim() || "Trailer",
         };
       }
-      const browse = await browseTrailers("trending", kind === "tv" ? "tv" : "movie", title);
+      const browse = await browseTrailers("trending", kind === "tv" ? "tv" : "movie", lookupTitle);
       const hit = browse.find((x) => x.tmdbId === tid) ?? browse.find((x) => x.youtubeKey) ?? browse[0];
       if (hit?.youtubeKey) return { mode: "browse" as const, card: hit };
       throw new Error("no-trailer");
@@ -148,7 +155,7 @@ export function AwardNomineeCard({
       setTrailerCard({
         tmdbId: res.tid,
         mediaType: kind === "tv" ? "tv" : "movie",
-        title,
+        title: lookupTitle,
         posterUrl: nominee.posterUrl,
         backdropUrl: nominee.backdropUrl ?? undefined,
         youtubeKey: key,
@@ -161,14 +168,14 @@ export function AwardNomineeCard({
   const streamMut = useMutation({
     mutationFn: async () => {
       let tid = effectiveTmdbId;
-      if (!tid) tid = await resolveTmdbIdFromTitleYear(title, ceremonyYear, mtLabel);
+      if (!tid) tid = await resolveTmdbIdFromTitleYear(lookupTitle, ceremonyYear, mtLabel);
       if (!tid) throw new Error("no-tmdb");
       return fetchImdbWithMediaFallback(tid, mtLabel);
     },
     onSuccess: ({ imdbId, media }) => {
       if (imdbId && media === "Movie") {
         navigate("/stream-player", {
-          state: { streamUrl: streamMovieEmbedUrl(imdbId), title },
+          state: { streamUrl: streamMovieEmbedUrl(imdbId), title: lookupTitle },
         });
         return;
       }
@@ -178,7 +185,7 @@ export function AwardNomineeCard({
       }
       navigate("/online-stream", {
         state: {
-          seedQuery: ceremonyYear ? `${title} ${ceremonyYear}` : title,
+          seedQuery: ceremonyYear ? `${lookupTitle} ${ceremonyYear}` : lookupTitle,
           seedKind: mtLabel === "Movie" ? "Movie" : "Series",
         },
       });
@@ -186,7 +193,7 @@ export function AwardNomineeCard({
     onError: () =>
       navigate("/online-stream", {
         state: {
-          seedQuery: ceremonyYear ? `${title} ${ceremonyYear}` : title,
+          seedQuery: ceremonyYear ? `${lookupTitle} ${ceremonyYear}` : lookupTitle,
           seedKind: mtLabel === "Movie" ? "Movie" : "Series",
         },
       }),
@@ -196,7 +203,7 @@ export function AwardNomineeCard({
     mutationFn: async () => {
       if (!watchlist) throw new Error("No list");
       let tid = effectiveTmdbId;
-      if (!tid) tid = await resolveTmdbIdFromTitleYear(title, ceremonyYear, mtLabel);
+      if (!tid) tid = await resolveTmdbIdFromTitleYear(lookupTitle, ceremonyYear, mtLabel);
       if (!tid) throw new Error("no-tmdb");
       // Fetch imdbId to enable streaming from My List later
       let storedImdbId: string | null = null;
@@ -212,12 +219,13 @@ export function AwardNomineeCard({
       return addListItem(watchlist.id, {
         tmdbId: tid,
         mediaType: mtLabel,
-        title,
+        title: lookupTitle,
         posterRemoteUrl: nominee.posterUrl ?? undefined,
         imdbId: storedImdbId ?? undefined,
       });
     },
     onSuccess: () => {
+      setSaved(true);
       showToast(`Added to ${watchlist?.name ?? "list"}.`);
       void qc.invalidateQueries({ queryKey: ["lists"] });
     },
@@ -241,155 +249,176 @@ export function AwardNomineeCard({
     return { kind: "stream" as const, tmdbId: tid, mediaType: "Series" as const };
   }, [effectiveTmdbId, kind, libraryIndex]);
 
-  const btnClass =
-    "pointer-events-auto relative z-[2] inline-flex shrink-0 items-center justify-center gap-1 rounded-lg border border-white/[0.08] bg-black/25 px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-pitflix-muted transition-colors hover:border-pitflix-primary/45 hover:text-white disabled:cursor-not-allowed disabled:opacity-40 sm:text-[11px]";
-
   const busyResolve = resolveQ.isFetching && !rawTmdbId;
+  const split = splitNomineeTitle(title);
+  // Show the person (or song) first and the film under it; plain entries are just the film.
+  const primary = parts ? (parts.credit ?? parts.film) : split.primary;
+  const film = parts ? (parts.credit ? parts.film : null) : split.film;
+  const tid = effectiveTmdbId ?? 0;
+  const inLibrary =
+    tid > 0 &&
+    (kind === "movie" ? libraryIndex?.movieByTmdb.has(tid) : libraryIndex?.seriesByTmdb.has(tid));
+  const watched =
+    tid > 0 &&
+    (kind === "movie" ? libraryIndex?.watchedMovieTmdb.has(tid) : libraryIndex?.watchedSeriesTmdb.has(tid));
+
+  const openDetails = () => {
+    if (!detailTarget) return;
+    if (detailTarget.kind === "library") {
+      navigate(detailTarget.href);
+      return;
+    }
+    navigate("/stream-details", {
+      state: {
+        tmdbId: detailTarget.tmdbId,
+        mediaType: detailTarget.mediaType,
+        title: lookupTitle,
+        posterUrl: nominee.posterUrl,
+        year: ceremonyYear ? String(ceremonyYear) : null,
+      } satisfies StreamingDetailsLocationState,
+    });
+  };
+
+  const barBtn =
+    "flex h-11 min-w-0 flex-col items-center justify-center gap-[3px] rounded-[9px] text-[10px] font-semibold text-zinc-300 transition-colors hover:bg-white/10 hover:text-white focus-visible:bg-white/10 focus-visible:text-white focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40";
+  const stop = (e: React.SyntheticEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
 
   return (
-    <article
-      className={cn(
-        "group relative flex min-h-0 flex-col rounded-xl border transition-[border-color,background-color,box-shadow] duration-200 sm:flex-row",
-        winner
-          ? [
-              "border-amber-400/35 bg-[linear-gradient(105deg,rgba(245,158,11,0.09)_0%,rgba(24,24,27,0.5)_42%,rgba(9,9,11,0.65)_100%)]",
-              "shadow-[0_0_0_1px_rgba(251,191,36,0.1),0_2px_20px_-8px_rgba(0,0,0,0.85)]",
-            ]
-          : [
-              "border-white/[0.06] bg-pitflix-surface/50",
-              "hover:border-white/[0.1] hover:bg-pitflix-surface/75 hover:shadow-[0_4px_24px_-12px_rgba(0,0,0,0.6)]",
-            ],
-      )}
-    >
-      {winner ? (
-        <div
-          className="pointer-events-none absolute inset-y-0 left-0 w-[3px] rounded-l-xl bg-gradient-to-b from-amber-200/90 via-amber-400 to-amber-600/85 shadow-[0_0_14px_rgba(251,191,36,0.35)]"
-          aria-hidden
-        />
-      ) : null}
-
+    <article className="group/nom flex min-w-0 flex-col gap-2">
       <div
         className={cn(
-          "relative z-[1] flex min-w-0 flex-1 flex-col gap-3 p-3 sm:flex-row sm:items-stretch sm:gap-3.5 sm:p-3.5",
-          winner && "pl-[14px] sm:pl-4",
+          "relative aspect-[2/3] overflow-hidden rounded-[14px] bg-pitflix-card transition-[transform,box-shadow] duration-200",
+          "group-hover/nom:-translate-y-1 group-hover/nom:shadow-[0_14px_34px_rgba(0,0,0,0.6)] group-focus-within/nom:-translate-y-1",
+          winner
+            ? "border-2 border-amber-400 shadow-[0_0_0_4px_rgba(212,175,55,0.15)]"
+            : "border border-white/[0.08]",
         )}
       >
         <MediaImage
           src={posterSrc}
           alt=""
           loading="lazy"
-          className={cn(
-            "pointer-events-none mx-auto h-[4.5rem] w-[3rem] shrink-0 overflow-hidden rounded-md bg-pitflix-card object-cover shadow-md ring-1 ring-black/40 sm:mx-0 sm:h-[5.25rem] sm:w-[3.5rem]",
-            winner &&
-              "ring-amber-400/30 shadow-[0_4px_16px_-4px_rgba(0,0,0,0.7)] sm:h-[5.5rem] sm:w-[3.65rem]",
-          )}
-          fallbackText={title.slice(0, 2)}
+          className="pointer-events-none absolute inset-0 h-full w-full"
+          imgClassName="h-full w-full object-cover"
+          fallbackText={(film ?? primary).slice(0, 2)}
         />
 
-        <div className="relative z-[2] min-w-0 flex flex-1 flex-col gap-2">
-          <div className="flex min-w-0 items-start justify-between gap-2">
-            <h3 className="min-w-0 flex-1 text-sm font-semibold leading-tight text-white sm:text-[0.9375rem] sm:leading-snug">
-              {title}
-            </h3>
-            {winner ? (
-              <span className="mt-px shrink-0 rounded border border-amber-400/40 bg-amber-500/18 px-1.5 py-0.5 text-[9px] font-bold uppercase leading-none tracking-[0.12em] text-amber-100 shadow-sm sm:text-[10px] sm:tracking-[0.14em]">
-                Winner
-              </span>
-            ) : (
-              <span className="mt-px shrink-0 rounded border border-white/[0.08] bg-white/[0.05] px-1.5 py-0.5 text-[9px] font-semibold uppercase leading-none tracking-[0.11em] text-pitflix-muted sm:text-[10px]">
-                Nominee
-              </span>
+        {winner ? (
+          <span className="absolute left-2.5 top-2.5 z-[1] flex items-center gap-1 rounded-full bg-amber-400 px-2 py-1 text-[10px] font-extrabold uppercase tracking-[0.04em] text-amber-950 shadow">
+            <Trophy className="h-3 w-3" strokeWidth={2.6} />
+            Winner
+          </span>
+        ) : null}
+        {inLibrary || watched ? (
+          <span
+            className={cn(
+              "absolute right-2.5 top-2.5 z-[1] flex h-[26px] w-[26px] items-center justify-center rounded-full shadow",
+              watched ? "bg-emerald-500" : "bg-pitflix-primary",
             )}
-          </div>
+            title={watched ? "Watched" : "In your library"}
+          >
+            {watched ? <Eye className="h-3.5 w-3.5 text-white" /> : <Check className="h-3.5 w-3.5 text-white" strokeWidth={3} />}
+            <span className="sr-only">{watched ? "Watched" : "In your library"}</span>
+          </span>
+        ) : null}
 
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span className="text-[10px] font-medium uppercase tracking-wider text-pitflix-muted">
-              {formatMediaType(mediaType)}
+        {/* Hover / keyboard actions: Stream in the middle, the rest along the bottom */}
+        <div className="absolute inset-0 z-[2] flex items-center justify-center bg-[radial-gradient(circle_at_50%_45%,rgba(0,0,0,0.35)_0%,rgba(0,0,0,0.82)_75%)] opacity-0 transition-opacity duration-200 group-hover/nom:opacity-100 group-focus-within/nom:opacity-100">
+          <button
+            type="button"
+            disabled={streamMut.isPending || lookupTitle.trim().length < 2}
+            onClick={(e) => {
+              stop(e);
+              streamMut.mutate();
+            }}
+            aria-label={`Stream ${lookupTitle}`}
+            className="group/play mb-10 flex scale-[0.85] flex-col items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.08em] text-white transition-transform duration-[250ms] ease-[cubic-bezier(0.3,0.9,0.3,1.3)] focus-visible:outline-none group-hover/nom:scale-100 group-focus-within/nom:scale-100"
+          >
+            <span className="flex h-14 w-14 items-center justify-center rounded-full bg-white text-zinc-950 shadow-[0_8px_24px_rgba(0,0,0,0.5)] transition-colors group-hover/play:bg-sky-300 group-focus-visible/play:bg-sky-300 group-focus-visible/play:ring-2 group-focus-visible/play:ring-white">
+              {streamMut.isPending ? (
+                <Loader2 className="h-6 w-6 animate-spin" />
+              ) : (
+                <Play className="ml-0.5 h-6 w-6 fill-current" />
+              )}
             </span>
-            {busyResolve ? (
-              <span className="text-[10px] text-pitflix-subtle">Matching title…</span>
-            ) : null}
-          </div>
+            Stream
+          </button>
 
-          <div className="pointer-events-auto relative z-[3] flex flex-wrap gap-1.5">
+          <div className="absolute inset-x-2 bottom-2 grid translate-y-2 grid-cols-3 gap-0.5 rounded-xl border border-white/10 bg-zinc-900/80 p-[3px] backdrop-blur-md transition-transform duration-[250ms] group-hover/nom:translate-y-0 group-focus-within/nom:translate-y-0">
             <button
               type="button"
-              disabled={trailerMut.isPending || title.trim().length < 2}
+              title="Trailer"
+              aria-label={`Play trailer for ${lookupTitle}`}
+              disabled={trailerMut.isPending || lookupTitle.trim().length < 2}
               onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
+                stop(e);
                 trailerMut.mutate();
               }}
-              className={btnClass}
+              className={barBtn}
             >
-              {trailerMut.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Clapperboard className="h-3 w-3" />}
+              {trailerMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Clapperboard className="h-4 w-4" />}
               Trailer
             </button>
             <button
               type="button"
-              disabled={streamMut.isPending || title.trim().length < 2}
+              title={saved ? "On your watchlist" : "Add to watchlist"}
+              aria-label={saved ? `${lookupTitle} is on your watchlist` : `Add ${lookupTitle} to watchlist`}
+              aria-pressed={saved}
+              disabled={!watchlist || saved || listMut.isPending || lookupTitle.trim().length < 2}
               onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                streamMut.mutate();
+                stop(e);
+                listMut.mutate();
               }}
-              className={cn(btnClass, "border-sky-500/25 text-sky-100/90 hover:border-sky-400/50")}
+              className={cn(barBtn, saved && "text-violet-300 disabled:opacity-100")}
             >
-              {streamMut.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
-              Stream
+              {listMut.isPending ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Bookmark className={cn("h-4 w-4", saved && "fill-current")} />
+              )}
+              {saved ? "Saved" : "Watchlist"}
             </button>
             <button
               type="button"
-              disabled={!watchlist || listMut.isPending || title.trim().length < 2}
+              title="Details"
+              aria-label={`${lookupTitle} details`}
+              disabled={!detailTarget}
               onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                listMut.mutate();
+                stop(e);
+                openDetails();
               }}
-              className={btnClass}
+              className={barBtn}
             >
-              {listMut.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <ListPlus className="h-3 w-3" />}
-              Watchlist
+              <Info className="h-4 w-4" />
+              Details
             </button>
-            {detailTarget?.kind === "library" ? (
-              <Link
-                to={detailTarget.href}
-                onClick={(e) => e.stopPropagation()}
-                className={cn(btnClass, "border-emerald-500/20 text-emerald-100/90")}
-              >
-                <Info className="h-3 w-3" />
-                Details
-              </Link>
-            ) : detailTarget?.kind === "stream" ? (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  navigate("/stream-details", {
-                    state: {
-                      tmdbId: detailTarget.tmdbId,
-                      mediaType: detailTarget.mediaType,
-                      title,
-                      posterUrl: nominee.posterUrl,
-                      year: ceremonyYear ? String(ceremonyYear) : null,
-                    } satisfies StreamingDetailsLocationState,
-                  });
-                }}
-                className={cn(btnClass, "border-emerald-500/20 text-emerald-100/90")}
-              >
-                <Info className="h-3 w-3" />
-                Details
-              </button>
-            ) : null}
           </div>
-
-          {toast ? (
-            <p className="text-[10px] font-medium text-amber-200/90" role="status">
-              {toast}
-            </p>
-          ) : null}
         </div>
+      </div>
+
+      <div className="min-w-0 px-0.5">
+        {detailTarget ? (
+          <button
+            type="button"
+            onClick={openDetails}
+            className="line-clamp-2 text-left text-sm font-bold leading-snug text-white hover:underline focus-visible:underline focus-visible:outline-none"
+          >
+            {primary}
+          </button>
+        ) : (
+          <p className="line-clamp-2 text-sm font-bold leading-snug text-white">{primary}</p>
+        )}
+        <p className="mt-0.5 truncate text-xs text-pitflix-muted">
+          {busyResolve ? "Matching title…" : film ?? (winner ? "Winner" : formatMediaType(mediaType) || "Nominee")}
+        </p>
+        {toast ? (
+          <p className="mt-1 text-[11px] font-medium text-amber-200/90" role="status">
+            {toast}
+          </p>
+        ) : null}
       </div>
 
       <span className="sr-only">
@@ -401,7 +430,7 @@ export function AwardNomineeCard({
 
       <TvEpisodePickModal
         open={tvPick != null}
-        title={title}
+        title={lookupTitle}
         tmdbId={effectiveTmdbId ?? 0}
         imdbId={tvPick?.imdbId ?? ""}
         onClose={() => setTvPick(null)}
@@ -410,7 +439,7 @@ export function AwardNomineeCard({
           navigate("/stream-player", {
             state: {
               streamUrl: streamTvEmbedUrl(tvPick.imdbId, season, episode),
-              title: `${title} · S${season}E${episode}`,
+              title: `${lookupTitle} · S${season}E${episode}`,
             },
           });
           setTvPick(null);

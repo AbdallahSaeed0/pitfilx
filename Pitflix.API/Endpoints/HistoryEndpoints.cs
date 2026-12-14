@@ -236,7 +236,8 @@ public static class HistoryEndpoints
             Microsoft.Extensions.Caching.Memory.IMemoryCache memoryCache, CancellationToken ct) =>
         {
             var mark = body?.MarkCompleted == true;
-            var ok = await repo.ContinueWatchingDismissAsync(id, mark, ct).ConfigureAwait(false);
+            var ok = await repo.ContinueWatchingDismissAsync(id, mark, ct, fromPlayback: body?.FromPlayback == true)
+                .ConfigureAwait(false);
             if (mark)
                 HomeEndpoints.InvalidateHomeCaches(memoryCache);
             return ok

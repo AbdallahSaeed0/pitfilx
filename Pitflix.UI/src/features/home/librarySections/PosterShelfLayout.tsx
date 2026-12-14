@@ -268,7 +268,20 @@ export function PosterShelfLayout({
                         {it.tag}
                       </span>
                     ) : null}
-                    <h3 className="line-clamp-2 text-[40px] font-extrabold leading-none tracking-tight text-white">{it.title}</h3>
+                    <h3 className="line-clamp-2 text-[40px] font-extrabold leading-none tracking-tight text-white">
+                      {it.detailPath ? (
+                        <button
+                          type="button"
+                          title={`Open ${it.title}`}
+                          className="text-left"
+                          onClick={() => navigate(it.detailPath!)}
+                        >
+                          {it.title}
+                        </button>
+                      ) : (
+                        it.title
+                      )}
+                    </h3>
                     <p className="text-[15px] text-white/80">{it.meta}</p>
                     {it.pct > 0 ? (
                       <div className="flex max-w-[440px] items-center gap-3">
@@ -287,15 +300,6 @@ export function PosterShelfLayout({
                         <Play className="h-4 w-4 fill-current" />
                         {it.cta}
                       </button>
-                      {it.detailPath ? (
-                        <button
-                          type="button"
-                          onClick={() => navigate(it.detailPath!)}
-                          className="flex h-12 items-center rounded-full border border-white/30 bg-white/[0.06] px-5 text-[15px] font-semibold text-white hover:bg-white/[0.14]"
-                        >
-                          Details
-                        </button>
-                      ) : null}
                       {it.historyId != null ? (
                         <button
                           type="button"

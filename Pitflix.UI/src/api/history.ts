@@ -35,9 +35,11 @@ export const postHistoryProgress = (
 export const removeHistoryEntry = (id: number) =>
   api.delete<{ success: boolean }>(`/history/${id}`).then((r) => r.data);
 
-/** Dismiss from Continue watching; optionally mark the library movie or episode as completed first. */
-export const dismissHistoryEntry = (id: number, markCompleted: boolean) =>
-  api.post<{ success: boolean }>(`/history/${id}/dismiss`, { markCompleted }).then((r) => r.data);
+/** Dismiss from Continue watching; optionally mark the library movie or episode as completed first.
+ * `fromPlayback`: the built-in player finished it (vs a manual "mark watched") — Stats' "Recently
+ * completed" only lists playback completions. */
+export const dismissHistoryEntry = (id: number, markCompleted: boolean, fromPlayback = false) =>
+  api.post<{ success: boolean }>(`/history/${id}/dismiss`, { markCompleted, fromPlayback }).then((r) => r.data);
 
 /**
  * Record a streaming or manual "watched" event so it counts in Statistics

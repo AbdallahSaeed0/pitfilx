@@ -7,6 +7,7 @@ import '../services/tmdb_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/title_actions_sheet.dart';
 import '../widgets/friend_avatar.dart';
+import '../widgets/pitflix_network_image.dart';
 import '../widgets/widgets.dart';
 import 'search_screen.dart';
 import 'title_detail_movie_screen.dart';
@@ -147,85 +148,196 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   void _openActivityTitle(SocialActivityItem item) =>
       _openTitle(_activityTitleItem(item));
 
+  /// null = "For you" (every category as a row); otherwise only that
+  /// category, as a grid.
+  String? _selectedCategory;
+
+  /// First loaded title (with a backdrop) from the top-ordered categories —
+  /// Discover's featured card. Null until one has loaded.
+  ({TitleItem item, String category})? get _featured {
+    for (final c in _orderedCategories) {
+      for (final t in _items[c.name] ?? const <TitleItem>[]) {
+        if (t.backdropPath != null) return (item: t, category: c.name);
+      }
+    }
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final selected = _selectedCategory == null
+        ? null
+        : _orderedCategories.firstWhere((c) => c.name == _selectedCategory);
+    final featured = selected == null ? _featured : null;
     return Scaffold(
       backgroundColor: AppColors.bgBase,
       body: SafeArea(
         child: Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: Text(
                   'Discover',
-                  style: AppTextStyles.bebas(fontSize: 26, letterSpacing: 0.14),
+                  style: AppTextStyles.bebas(fontSize: 44, letterSpacing: 0.01),
                 ),
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
-              child: GestureDetector(
-                onTap: () => Navigator.of(
-                  context,
-                ).push(MaterialPageRoute(builder: (_) => const SearchScreen())),
-                child: Container(
-                  height: 46,
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  decoration: BoxDecoration(
-                    color: AppColors.bgCard,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: AppColors.borderInput,
-                      width: 1.5,
-                    ),
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+              child: Semantics(
+                button: true,
+                label: 'Search movies, shows and people',
+                child: GestureDetector(
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const SearchScreen()),
                   ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.search,
-                        size: 18,
-                        color: AppColors.textMuted,
-                      ),
-                      const SizedBox(width: 10),
-                      Text(
-                        'Search movies & shows',
-                        style: AppTextStyles.dmSans(
-                          fontSize: 15,
+                  child: Container(
+                    height: 50,
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1A1A1A),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0xFF2E2E2E)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.search_rounded,
+                          size: 20,
                           color: AppColors.textMuted,
                         ),
-                      ),
-                    ],
+                        const SizedBox(width: 10),
+                        Text(
+                          'Movies, shows, people',
+                          style: AppTextStyles.dmSans(
+                            fontSize: 15,
+                            color: AppColors.textMuted,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
-            const SizedBox(height: 8),
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.only(top: 10, bottom: 24),
-                children: [
-                  if (_watchedByFriends != null &&
-                      _watchedByFriends!.isNotEmpty) ...[
-                    SectionHeader(title: 'Watched by Friends'),
-                    SizedBox(
-                      height: 162,
-                      child: _buildWatchedByFriendsRow(_watchedByFriends!),
-                    ),
-                    const SizedBox(height: AppSpacing.sectionGap),
-                  ],
-                  for (final category in _orderedCategories) ...[
-                    SectionHeader(title: category.name),
-                    SizedBox(height: 162, child: _buildCategoryRow(category)),
-                    const SizedBox(height: AppSpacing.sectionGap),
-                  ],
-                ],
+            const SizedBox(height: 14),
+            SizedBox(
+              height: 36,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.screenPadding,
+                ),
+                itemCount: _orderedCategories.length + 1,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (context, i) {
+                  if (i == 0) {
+                    return FilterChipPill(
+                      label: 'For you',
+                      active: _selectedCategory == null,
+                      onTap: () => setState(() => _selectedCategory = null),
+                    );
+                  }
+                  final c = _orderedCategories[i - 1];
+                  return FilterChipPill(
+                    label: c.name,
+                    active: _selectedCategory == c.name,
+                    onTap: () => setState(() => _selectedCategory = c.name),
+                  );
+                },
               ),
+            ),
+            const SizedBox(height: 4),
+            Expanded(
+              child: selected != null
+                  ? _buildCategoryGrid(selected)
+                  : ListView(
+                      padding: const EdgeInsets.only(top: 14, bottom: 24),
+                      children: [
+                        if (featured != null) ...[
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: AppSpacing.screenPadding,
+                            ),
+                            child: _FeaturedCard(
+                              item: featured.item,
+                              label: 'TOP IN ${featured.category.toUpperCase()}',
+                              onTap: () => _openTitle(featured.item),
+                            ),
+                          ),
+                          const SizedBox(height: AppSpacing.sectionGap + 6),
+                        ],
+                        if (_watchedByFriends != null &&
+                            _watchedByFriends!.isNotEmpty) ...[
+                          SectionHeader(title: 'Watched by Friends'),
+                          SizedBox(
+                            height: 162,
+                            child: _buildWatchedByFriendsRow(
+                              _watchedByFriends!,
+                            ),
+                          ),
+                          const SizedBox(height: AppSpacing.sectionGap),
+                        ],
+                        for (final category in _orderedCategories) ...[
+                          SectionHeader(
+                            title: category.name,
+                            onSeeAll: () => setState(
+                              () => _selectedCategory = category.name,
+                            ),
+                          ),
+                          SizedBox(
+                            height: 162,
+                            child: _buildCategoryRow(category),
+                          ),
+                          const SizedBox(height: AppSpacing.sectionGap),
+                        ],
+                      ],
+                    ),
             ),
           ],
         ),
       ),
+    );
+  }
+
+  /// One category as a 3-column poster grid (a genre chip is selected).
+  Widget _buildCategoryGrid(_DiscoverCategory category) {
+    final items = _items[category.name];
+    if (_errors[category.name] != null || items == null || items.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 16),
+        child: SizedBox(height: 162, child: _buildCategoryRow(category)),
+      );
+    }
+    return GridView.builder(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.screenPadding,
+        16,
+        AppSpacing.screenPadding,
+        24,
+      ),
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 3,
+        mainAxisSpacing: 12,
+        crossAxisSpacing: 10,
+        childAspectRatio: 2 / 3,
+      ),
+      itemCount: items.length,
+      itemBuilder: (context, i) {
+        final t = items[i];
+        return PosterCard(
+          title: t.name,
+          subtitle: t.year > 0 ? '${t.year}' : null,
+          gradientSeed: t.gradientSeed,
+          imageUrl: TmdbService.posterUrl(t.posterPath),
+          tmdbId: t.tmdbId,
+          kind: t.kind,
+          onTap: () => _openTitle(t),
+          onLongPress: () => showTitleActionsSheet(context, t, (_) {}),
+        );
+      },
     );
   }
 
@@ -295,9 +407,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               child: Text(
                 'Retry',
                 style: AppTextStyles.dmSans(
-                  fontSize: 12,
+                  fontSize: 13,
                   fontWeight: FontWeight.w600,
-                  color: AppColors.accent,
+                  color: AppColors.brandText,
                 ),
               ),
             ),
@@ -343,6 +455,136 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           onLongPress: () => showTitleActionsSheet(context, t, (_) {}),
         );
       },
+    );
+  }
+}
+
+
+/// Discover's featured card: a backdrop with a left scrim, label, title and
+/// a details button.
+class _FeaturedCard extends StatelessWidget {
+  final TitleItem item;
+  final String label;
+  final VoidCallback onTap;
+
+  const _FeaturedCard({
+    required this.item,
+    required this.label,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final backdrop = TmdbService.backdropUrl(item.backdropPath);
+    final meta = [
+      item.isShow ? 'Series' : 'Movie',
+      if (item.year > 0) '${item.year}',
+      if (item.rating > 0) '★ ${item.rating.toStringAsFixed(1)}',
+    ].join(' · ');
+    return GestureDetector(
+      onTap: onTap,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(20),
+        child: SizedBox(
+          height: 210,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: PosterGradients.of(item.gradientSeed),
+                ),
+              ),
+              if (backdrop != null)
+                PitflixNetworkImage(
+                  backdrop,
+                  fit: BoxFit.cover,
+                  errorBuilder: (context, error, stackTrace) =>
+                      const SizedBox.shrink(),
+                  placeholder: const SizedBox.shrink(),
+                ),
+              const DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.centerLeft,
+                    end: Alignment.centerRight,
+                    colors: [Color(0xE00A0A0A), Color(0x330A0A0A)],
+                    stops: [0.1, 0.85],
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 20,
+                right: 90,
+                bottom: 18,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTextStyles.dmSans(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 11 * 0.14,
+                        color: AppColors.brandText,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      item.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTextStyles.bebas(
+                        fontSize: 38,
+                        letterSpacing: 0.01,
+                      ).copyWith(height: 0.92),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      meta,
+                      style: AppTextStyles.dmSans(
+                        fontSize: 13,
+                        color: const Color(0xFFD4D4D4),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Container(
+                      height: 38,
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      decoration: BoxDecoration(
+                        color: AppColors.textPrimary,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            'Details',
+                            style: AppTextStyles.dmSans(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.bgBase,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          const Icon(
+                            Icons.chevron_right_rounded,
+                            size: 18,
+                            color: AppColors.bgBase,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

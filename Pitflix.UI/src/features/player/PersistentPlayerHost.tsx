@@ -35,10 +35,14 @@ export function PersistentPlayerHost() {
   }
   wasMiniRef.current = showMini;
 
+  // Leaving mini happens here, after the route is already /player (the render above shows the full
+  // player because onPlayer wins over `mini`) — never before, or there'd be a frame with nowhere to
+  // render the player and it would unmount, killing the session (see expandInAppMini).
   useEffect(() => {
-    if (!onPlayer || isRestore) return;
+    if (!onPlayer) return;
     const store = useMiniPlayerStore.getState();
     if (store.mini) store.expand();
+    if (isRestore) return;
     if (routeState && store.launchState !== routeState) store.setLaunchState(routeState);
   }, [onPlayer, isRestore, routeState]);
 

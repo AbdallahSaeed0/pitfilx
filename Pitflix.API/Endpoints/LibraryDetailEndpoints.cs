@@ -220,10 +220,13 @@ public static class LibraryDetailEndpoints
 
         // Partly watched → progress bar + "Continue" on the page. Runs after the parallel TMDB batch
         // above: it touches the shared DbContext, which isn't safe to use concurrently.
+        // A movie already marked watched can be mid-rewatch: then the newest watch is unfinished and the
+        // page shows its progress + "Continue watching" instead of "Watch again".
         object? progress = null;
-        if (!string.Equals(movie.WatchStatus, WatchStatuses.Completed, StringComparison.OrdinalIgnoreCase))
+        var alreadyWatched = string.Equals(movie.WatchStatus, WatchStatuses.Completed, StringComparison.OrdinalIgnoreCase);
         {
-            var resume = await repo.GetMovieResumeProgressAsync(movie.TmdbId, movie.FilePath, ct).ConfigureAwait(false);
+            var resume = await repo.GetMovieResumeProgressAsync(movie.TmdbId, movie.FilePath, ct, rewatchOnly: alreadyWatched)
+                .ConfigureAwait(false);
             if (resume is { } r)
             {
                 var totalSeconds = r.DurationSeconds > 0 ? r.DurationSeconds : (movie.Runtime ?? 0) * 60;

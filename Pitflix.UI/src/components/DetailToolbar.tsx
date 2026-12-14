@@ -31,6 +31,17 @@ export type DetailToolbarExtraItem = {
   disabled?: boolean;
 };
 
+/** Folder that holds `path` — where the Move / Relocate pickers start, instead of wherever the
+ * last picker was. Undefined (OS default) when there's no path. A folder that no longer exists
+ * (the thing being relocated was moved) just falls back to the OS default too. */
+function dirOf(path: string | undefined): string | undefined {
+  const p = (path ?? "").trim().replace(/[\\/]+$/, "");
+  const i = Math.max(p.lastIndexOf("\\"), p.lastIndexOf("/"));
+  if (i <= 0) return undefined;
+  const dir = p.slice(0, i);
+  return /^[A-Za-z]:$/.test(dir) ? `${dir}\\` : dir;
+}
+
 type ToolbarAction = {
   key: string;
   label: string;
@@ -195,6 +206,7 @@ export function DetailToolbar({
       directory: true,
       multiple: false,
       title: "Move this movie to…",
+      defaultPath: dirOf(filePath),
     }).catch(() => null);
     if (typeof picked !== "string" || !picked) return;
     const ok = await pitflixConfirm(
@@ -240,8 +252,9 @@ export function DetailToolbar({
             multiple: false,
             title: "Find the movie's video file",
             filters: [{ name: "Video", extensions: ["mkv", "mp4", "avi", "mov", "m4v", "wmv", "ts", "m2ts", "webm", "flv", "mpg", "mpeg"] }],
+            defaultPath: dirOf(filePath),
           }
-        : { directory: true, multiple: false, title: "Find the series' new folder" },
+        : { directory: true, multiple: false, title: "Find the series' new folder", defaultPath: dirOf(folderPath) },
     ).catch(() => null);
     if (typeof picked !== "string" || !picked) return;
     setBusy("relocate");

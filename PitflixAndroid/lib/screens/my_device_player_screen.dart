@@ -548,7 +548,7 @@ class _MyDevicePlayerScreenState extends State<MyDevicePlayerScreen> {
     if (path == null || controller == null) return;
     // ignore: invalid_use_of_visible_for_testing_member
     final playerId = controller.playerId;
-    final embedded = await MyDeviceEmbeddedSubtitles.tracks(playerId);
+    final embedded = await MyDeviceEmbeddedSubtitles.tracksWithRetry(playerId);
     if (!mounted) return;
     final selected = await showModalBottomSheet<Object>(
       context: context,
@@ -1968,6 +1968,35 @@ class _SubtitlePickerSheetState extends State<_SubtitlePickerSheet> {
                 ),
                 onTap: () => Navigator.of(context).pop(const _SubtitlesOff()),
               ),
+            if (widget.embeddedTracks.isEmpty) ...[
+              Text(
+                'IN THIS VIDEO',
+                style: GoogleFonts.dmSans(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.8,
+                  color: _PlayerColors.textMuted,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'No subtitle tracks found inside this video.',
+                style: GoogleFonts.dmSans(
+                  fontSize: 12,
+                  color: _PlayerColors.textMuted,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'FILES',
+                style: GoogleFonts.dmSans(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.8,
+                  color: _PlayerColors.textMuted,
+                ),
+              ),
+            ],
             if (widget.embeddedTracks.isNotEmpty) ...[
               Text(
                 'IN THIS VIDEO',

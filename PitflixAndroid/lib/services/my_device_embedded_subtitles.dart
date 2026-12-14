@@ -183,6 +183,23 @@ abstract class MyDeviceEmbeddedSubtitles {
     }
   }
 
+  /// [tracks], retried for up to ~2s while it comes back empty. ExoPlayer
+  /// only knows a file's text tracks once it has parsed the container
+  /// headers, so opening the picker right after the video starts (or right
+  /// after a seek/next-episode swap) can race that and report "none".
+  static Future<List<MyDeviceEmbeddedSubtitleTrack>> tracksWithRetry(
+    int playerId, {
+    int attempts = 8,
+    Duration delay = const Duration(milliseconds: 250),
+  }) async {
+    for (var i = 0; i < attempts; i++) {
+      final found = await tracks(playerId);
+      if (found.isNotEmpty) return found;
+      if (i < attempts - 1) await Future<void>.delayed(delay);
+    }
+    return const [];
+  }
+
   static Future<void> select(int playerId, MyDeviceEmbeddedSubtitleTrack track) async {
     _ensureHandler();
     await _channel.invokeMethod('selectTextTrack', {

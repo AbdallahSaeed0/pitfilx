@@ -295,10 +295,18 @@ class TmdbService {
   /// per TTL (see [_showFacts]) and shared by concurrent callers — Currently
   /// Watching, Next Episodes and Coming Soon all ask about overlapping shows
   /// in the same burst. Null on failure (not cached, so the next load retries).
-  static Future<Map<String, dynamic>?> _fetchShowFacts(int tmdbId) async {
+  static Future<Map<String, dynamic>?> _fetchShowFacts(
+    int tmdbId, {
+    bool requireBackdrop = false,
+  }) async {
     final cached = await _showFacts.read('$tmdbId');
     final value = cached?.value;
-    if (cached != null && value is Map<String, dynamic>) {
+    // Entries written before backdrop_path was added to the facts lack the
+    // key entirely — only refetched when a caller actually needs it (Home's
+    // Up Next hero), not for every show in the library at once.
+    final missingBackdrop =
+        requireBackdrop && value is Map && !value.containsKey('backdrop_path');
+    if (cached != null && value is Map<String, dynamic> && !missingBackdrop) {
       final status = value['status'] as String?;
       final ended = status == 'Ended' || status == 'Canceled';
       if (cached.age < (ended ? _endedShowFactsTtl : _showFactsTtl)) {
@@ -321,6 +329,7 @@ class TmdbService {
         final facts = <String, dynamic>{
           'name': json['name'],
           'poster_path': json['poster_path'],
+          'backdrop_path': json['backdrop_path'],
           'status': json['status'],
           'number_of_episodes': json['number_of_episodes'],
           'next_episode_to_air': episodeRef(json['next_episode_to_air']),
@@ -438,6 +447,29 @@ class TmdbService {
       final parsed = DateTime.tryParse(d);
       return parsed != null && parsed.isBefore(cutoff);
     });
+  }
+
+  /// IMDb id (`tt…`) for a movie or show via TMDB's `external_ids`. MDBList
+  /// treats a bare `tm=` id as a *movie* id, so a TV show's ratings only
+  /// resolve reliably through its IMDb id. Null on failure or when TMDB has
+  /// none.
+  static Future<String?> fetchImdbId(int tmdbId, TitleKind kind) async {
+    try {
+      final json = await _get(
+        '${kind == TitleKind.show ? 'tv' : 'movie'}/$tmdbId/external_ids',
+      );
+      final id = json['imdb_id'] as String?;
+      return (id == null || id.isEmpty) ? null : id;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// A show's TMDB backdrop path, for Home's Up Next hero. Null when the
+  /// show has none or on failure.
+  static Future<String?> fetchShowBackdropPath(int tmdbId) async {
+    final facts = await _fetchShowFacts(tmdbId, requireBackdrop: true);
+    return facts?['backdrop_path'] as String?;
   }
 
   /// Bare name/poster for a show — used to backfill Currently Watching rows

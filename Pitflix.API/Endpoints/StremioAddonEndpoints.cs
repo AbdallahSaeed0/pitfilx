@@ -81,25 +81,30 @@ public static class StremioAddonEndpoints
         });
     }
 
-    private static string NormalizeProvider(string? provider) =>
-        string.Equals(provider, "comet", StringComparison.OrdinalIgnoreCase) ? "comet" : "torrentio";
+    private static string NormalizeProvider(string? provider) => provider?.Trim().ToLowerInvariant() switch
+    {
+        "comet" => "comet",
+        "mediafusion" => "mediafusion",
+        "magnetio" => "magnetio",
+        "meteor" => "meteor",
+        _ => "torrentio",
+    };
 
     private static async Task<string> GetManifestUrlAsync(
         LibraryRepository repo,
         string provider,
         CancellationToken ct)
     {
-        var isComet = provider == "comet";
-        var settingKey = isComet ? "CometAddonManifestUrl" : "StremioAddonManifestUrl";
-        var fallback = isComet
-            ? StremioAddonService.DefaultCometManifestUrl
-            : StremioAddonService.DefaultManifestUrl;
+        var (settingKey, fallback) = provider switch
+        {
+            "comet" => ("CometAddonManifestUrl", StremioAddonService.DefaultCometManifestUrl),
+            "mediafusion" => ("MediaFusionAddonManifestUrl", StremioAddonService.DefaultMediaFusionManifestUrl),
+            "magnetio" => ("MagnetioAddonManifestUrl", StremioAddonService.DefaultMagnetioManifestUrl),
+            "meteor" => ("MeteorAddonManifestUrl", StremioAddonService.DefaultMeteorManifestUrl),
+            _ => ("StremioAddonManifestUrl", StremioAddonService.DefaultManifestUrl),
+        };
         var configured = await repo.GetSettingAsync(settingKey, ct).ConfigureAwait(false);
-        if (isComet &&
-            string.Equals(
-                configured?.Trim(),
-                StremioAddonService.LegacyCometManifestUrl,
-                StringComparison.OrdinalIgnoreCase))
+        if (provider == "comet" && StremioAddonService.IsLegacyCometManifestUrl(configured))
             return fallback;
 
         return StremioAddonService.TryValidatePublicHttpsUrl(configured, out _, out _)

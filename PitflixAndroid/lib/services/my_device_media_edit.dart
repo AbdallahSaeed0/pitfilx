@@ -14,6 +14,17 @@ abstract class MyDeviceMediaEdit {
   /// should show that message rather than swallow it, unlike the
   /// best-effort loudness-boost channel — a failed rename is something the
   /// user needs to know about.
+  /// Moves videos to [relativePath] on primary storage (e.g. "Movies/Anime/")
+  /// via MediaStore RELATIVE_PATH — Android 10+ only. Returns how many rows
+  /// moved; throws on failure/denial, like [renameVideo].
+  static Future<int> moveVideos(List<String> mediaIds, String relativePath) async {
+    final moved = await _channel.invokeMethod<int>('moveVideos', {
+      'mediaIds': mediaIds.map(int.parse).toList(),
+      'relativePath': relativePath,
+    });
+    return moved ?? 0;
+  }
+
   static Future<void> renameVideo(String mediaId, String newDisplayName) {
     return _channel.invokeMethod('renameVideo', {
       'mediaId': int.parse(mediaId),

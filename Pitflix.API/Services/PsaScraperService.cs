@@ -17,8 +17,9 @@ public sealed record PsaTorrent(
 /// Uses fallback queries when strict title+year searches return nothing.</summary>
 public sealed class PsaScraperService
 {
-    private const string BitsearchBase = "https://bitsearch.to";
-    private const string LimeBase = "https://www.limetorrents.lol";
+    // Both moved hosts (Dec 2026): bitsearch.to → bitsearch.eu, limetorrents.lol → limetorrents.fun.
+    private const string BitsearchBase = "https://bitsearch.eu";
+    private const string LimeBase = "https://www.limetorrents.fun";
     private static readonly HttpClient Http = CreateSharedClient();
 
     private static readonly string[] Trackers =
@@ -40,7 +41,12 @@ public sealed class PsaScraperService
 
     private static HttpClient CreateSharedClient()
     {
-        var http = new HttpClient();
+        // Same Cloudflare range some ISPs block as Torrentio/Comet/YTS — fall back to other edge IPs.
+        var http = new HttpClient(new SocketsHttpHandler
+        {
+            ConnectCallback = CloudflareFallbackConnector.ConnectAsync,
+            AutomaticDecompression = System.Net.DecompressionMethods.All,
+        });
         http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
         http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("text/html"));
         http.Timeout = TimeSpan.FromSeconds(25);
@@ -122,9 +128,17 @@ public sealed class PsaScraperService
         if (string.IsNullOrWhiteSpace(trimmed))
             return false;
 
-        var escaped = Regex.Escape(trimmed);
+        // Punctuation-insensitive: "X-Men: Apocalypse" must match "X-Men.Apocalypse.2016…" and
+        // "X Men Apocalypse 2016…" — release names never carry the colon/apostrophes of the TMDB title.
+        var words = Regex.Split(trimmed.Replace("'", "").Replace("’", ""), @"[^\p{L}\p{N}]+")
+            .Where(w => w.Length > 0)
+            .Select(Regex.Escape)
+            .ToArray();
+        if (words.Length == 0)
+            return false;
+        var escaped = string.Join(@"[\W_]*", words);
         // Require the show title as its own segment (avoids "Secret Obsession" when searching "Obsession").
-        return Regex.IsMatch(releaseName, $@"(?:^|[.\-_\[( ])(?:\d{{4}}\.)?{escaped}(?:[.\-_\] ]|$|\d)", RegexOptions.IgnoreCase);
+        return Regex.IsMatch(releaseName.Replace("'", "").Replace("’", ""), $@"(?:^|[.\-_\[( ])(?:\d{{4}}\.)?{escaped}(?:[.\-_\] ]|$|\d)", RegexOptions.IgnoreCase);
     }
 
     /// <summary>TMDB release year often differs from scene naming (e.g. 2026 vs 2025).</summary>

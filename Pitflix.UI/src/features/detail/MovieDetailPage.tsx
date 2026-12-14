@@ -144,7 +144,9 @@ export function MovieDetailPage() {
   const rawProgress = (data as { progress?: { resumeSeconds: number; durationSeconds: number; progressPercent: number | null } | null })
     .progress;
   const watchProgress =
-    rawProgress?.progressPercent && movie.watchStatus !== "Completed"
+    // The API only sends progress for an unfinished newest watch — that includes a rewatch of a movie
+    // already marked watched, which then shows "Continue watching" instead of "Watch again".
+    rawProgress?.progressPercent
       ? {
           progressPercent: rawProgress.progressPercent,
           leftLabel: (() => {
@@ -160,7 +162,7 @@ export function MovieDetailPage() {
 
   if (detailLayout !== "classic") {
     const moviePath = movie.mediaFilePath || movie.filePath || null;
-    const watched = movie.watchStatus === "Completed";
+    const watched = movie.watchStatus === "Completed" && !watchProgress;
     const refreshRatings = () => {
       setRatingRefreshing(true);
       qc.removeQueries({ predicate: (q) => q.queryKey[0] === "mdblist-ratings" && q.queryKey[1] === movie.tmdbId });
@@ -421,13 +423,13 @@ export function MovieDetailPage() {
                       type="button"
                       className="flex items-center gap-2.5 rounded-[9px] bg-[#7c3aed] px-[26px] py-[13px] text-sm font-semibold text-white shadow-[0_4px_24px_rgba(124,58,237,0.45)] transition hover:-translate-y-px hover:bg-[#6d28d9]"
                       title={
-                        movie.watchStatus === "Completed"
+                        movie.watchStatus === "Completed" && !watchProgress
                           ? "Click to watch again — hold to view/adjust rewatch count"
                           : undefined
                       }
                       {...watchAgainLongPress}
                     >
-                      {movie.watchStatus === "Completed" ? (
+                      {movie.watchStatus === "Completed" && !watchProgress ? (
                         <>
                           <RotateCcw className="h-4 w-4" />
                           Watch Again
@@ -439,7 +441,7 @@ export function MovieDetailPage() {
                         </>
                       )}
                     </button>
-                    {movie.watchStatus === "Completed" ? (
+                    {movie.watchStatus === "Completed" && !watchProgress ? (
                       <RewatchPopover
                         open={showRewatchPopover}
                         onClose={() => setShowRewatchPopover(false)}

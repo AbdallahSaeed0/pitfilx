@@ -23,7 +23,7 @@ public static class YtsEndpoints
                 ? Array.Empty<YtsTorrent>()
                 : await yts.ScrapeAsync(imdbId, t, year.Value, ct).ConfigureAwait(false);
 
-            cache.Set(cacheKey, items, CacheTtl);
+            cache.Set(cacheKey, items, items.Count > 0 ? CacheTtl : TimeSpan.FromMinutes(2));
             return Results.Json(new { items = items.Select(YtsTorrentJson).ToList() }, jsonSerializerOptions);
         });
     }

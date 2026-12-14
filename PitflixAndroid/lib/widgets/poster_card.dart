@@ -79,6 +79,22 @@ class _PosterCardState extends State<PosterCard> {
     if (widget.imageUrl == null) _tryHeal();
   }
 
+  /// Lists reuse this State when the data under it changes (Home's Shows ↔
+  /// Movies tab swap puts a different title at the same list position), so a
+  /// poster healed for the *previous* title must not stick — it used to show
+  /// the old show's poster under the new movie's name.
+  @override
+  void didUpdateWidget(PosterCard old) {
+    super.didUpdateWidget(old);
+    if (old.tmdbId != widget.tmdbId ||
+        old.kind != widget.kind ||
+        old.imageUrl != widget.imageUrl) {
+      _healedUrl = null;
+      _healAttempted = false;
+      if (widget.imageUrl == null) _tryHeal();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final imageUrl = _effectiveUrl;
@@ -200,7 +216,7 @@ class _PosterCardState extends State<PosterCard> {
                         FractionallySizedBox(
                           alignment: Alignment.centerLeft,
                           widthFactor: widget.progress!.clamp(0.0, 1.0),
-                          child: const ColoredBox(color: AppColors.logoAccent),
+                          child: const ColoredBox(color: AppColors.brand),
                         ),
                       ],
                     ),

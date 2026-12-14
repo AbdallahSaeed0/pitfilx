@@ -12,7 +12,7 @@ internal sealed record HistoryAddBody(string? FilePath, string? Title, string? P
     int DurationSeconds, bool? SuppressContinueWatching);
 internal sealed record StoppedBody(DateTime StoppedAt, int? PositionSeconds);
 internal sealed record HistoryProgressBody(int PositionSeconds, int? DurationSeconds, bool? MarkWatching);
-internal sealed record HistoryDismissBody(bool? MarkCompleted);
+internal sealed record HistoryDismissBody(bool? MarkCompleted, bool? FromPlayback = null);
 internal sealed record CreateListBody(string? Name);
 
 internal sealed record RenameListBody(string? Name);
@@ -28,7 +28,9 @@ internal sealed record SettingsBody(string? TmdbApiKey, string? OpenSubtitlesApi
     bool? SupabaseSyncEnabled = null, string? SupabaseUrl = null, string? SupabaseServiceRoleKey = null,
     // Opt-in embedded-player playback quality features (default "auto" / false — see PlaybackQualitySettings.tsx).
     string? HdrMode = null, bool? AudioPassthrough = null, string? FanartApiKey = null,
-    string? StremioAddonManifestUrl = null, string? CometAddonManifestUrl = null);
+    string? StremioAddonManifestUrl = null, string? CometAddonManifestUrl = null,
+    string? MediaFusionAddonManifestUrl = null, string? MagnetioAddonManifestUrl = null,
+    string? MeteorAddonManifestUrl = null);
 
 internal sealed record WizardProgressBody(int Step, string? StateJson);
 

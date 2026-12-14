@@ -152,7 +152,8 @@ public sealed class WatchSoMuchScraperService
             }
 
             var results = new List<WsmTorrent>();
-            using var gate = new SemaphoreSlim(5);
+            // One title page links ~20 download pages; at 5 at a time that was 4-5 sequential rounds.
+            using var gate = new SemaphoreSlim(12);
             var tasks = downloadPageUrls.Select(async pageUrl =>
             {
                 await gate.WaitAsync(ct).ConfigureAwait(false);

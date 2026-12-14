@@ -65,12 +65,12 @@ class _StatsScreenState extends State<StatsScreen> {
         child: Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: Text(
                   'Stats',
-                  style: AppTextStyles.bebas(fontSize: 22, letterSpacing: 0.1),
+                  style: AppTextStyles.bebas(fontSize: 44, letterSpacing: 0.01),
                 ),
               ),
             ),
@@ -104,7 +104,7 @@ class _StatsScreenState extends State<StatsScreen> {
       padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
       children: [
         if (highlights != null && !highlights.isEmpty) ...[
-          SizedBox(height: 84, child: _buildHighlightsRow(highlights)),
+          SizedBox(height: 96, child: _buildHighlightsRow(highlights)),
           const SizedBox(height: 14),
         ],
         _HeroMetricCard(
@@ -285,23 +285,23 @@ class _HighlightChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 132,
-      padding: const EdgeInsets.all(12),
+      width: 148,
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: AppColors.bgCard,
-        borderRadius: BorderRadius.circular(AppSpacing.cardRadiusMax),
+        borderRadius: BorderRadius.circular(16),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, size: 16, color: AppColors.logoAccent),
+          Icon(icon, size: 18, color: AppColors.brandText),
           const SizedBox(height: 8),
           Text(
             value,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: AppTextStyles.dmSans(
-              fontSize: 13,
+              fontSize: 15,
               fontWeight: FontWeight.w600,
             ),
           ),
@@ -310,7 +310,7 @@ class _HighlightChip extends StatelessWidget {
             label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: AppTextStyles.dmSans(fontSize: 10, color: AppColors.textMuted),
+            style: AppTextStyles.dmSans(fontSize: 12, color: AppColors.textMuted),
           ),
         ],
       ),
@@ -667,7 +667,7 @@ class _StatCard extends StatelessWidget {
       padding: padding,
       decoration: BoxDecoration(
         color: AppColors.bgCard,
-        borderRadius: BorderRadius.circular(AppSpacing.cardRadiusMax),
+        borderRadius: BorderRadius.circular(20),
       ),
       child: child,
     );
@@ -693,17 +693,24 @@ class _HeroMetricCard extends StatelessWidget {
         children: [
           Text(label, style: AppTextStyles.sectionLabel()),
           const SizedBox(height: 8),
-          Text(
-            value,
-            style: AppTextStyles.bebas(fontSize: 34, letterSpacing: 0.02),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              style: AppTextStyles.bebas(
+                fontSize: 64,
+                letterSpacing: 0.01,
+              ).copyWith(height: 0.95),
+            ),
           ),
           const SizedBox(height: 6),
           Text(
             subLabel,
             style: AppTextStyles.dmSans(
-              fontSize: 12,
+              fontSize: 14,
               fontWeight: FontWeight.w500,
-              color: AppColors.accent,
+              color: AppColors.brandText,
             ),
           ),
         ],
@@ -736,7 +743,7 @@ class _BarChartCard extends StatelessWidget {
           Text(title, style: AppTextStyles.sectionLabel()),
           const SizedBox(height: 16),
           SizedBox(
-            height: 76,
+            height: 118,
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
@@ -753,27 +760,25 @@ class _BarChartCard extends StatelessWidget {
                           Text(
                             '${values[i]}',
                             style: AppTextStyles.dmSans(
-                              fontSize: 9,
+                              fontSize: 11,
                               fontWeight: FontWeight.w600,
                               color: i == values.length - 1
-                                  ? AppColors.accent
+                                  ? AppColors.textPrimary
                                   : AppColors.textMuted,
                             ),
                           ),
-                          const SizedBox(height: 4),
+                          const SizedBox(height: 6),
                           SizedBox(
-                            height: 44,
+                            height: 90,
                             child: FractionallySizedBox(
                               alignment: Alignment.bottomCenter,
                               heightFactor: values[i] / maxVal,
                               child: DecoratedBox(
                                 decoration: BoxDecoration(
                                   color: i == values.length - 1
-                                      ? AppColors.accent
-                                      : AppColors.progressTrack,
-                                  borderRadius: const BorderRadius.vertical(
-                                    top: Radius.circular(3),
-                                  ),
+                                      ? AppColors.brand
+                                      : const Color(0xFF3A3A3A),
+                                  borderRadius: BorderRadius.circular(6),
                                 ),
                               ),
                             ),
@@ -793,9 +798,12 @@ class _BarChartCard extends StatelessWidget {
                   child: Text(
                     label,
                     textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.fade,
+                    softWrap: false,
                     style: AppTextStyles.dmSans(
-                      fontSize: 8,
-                      color: AppColors.textFaint,
+                      fontSize: 11,
+                      color: AppColors.textMuted,
                     ),
                   ),
                 ),
@@ -829,8 +837,15 @@ class _CountCardsRow extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(label, style: AppTextStyles.sectionLabel()),
-            const SizedBox(height: 4),
-            Text(value, style: AppTextStyles.bebas(fontSize: 24)),
+            const SizedBox(height: 6),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                value,
+                style: AppTextStyles.bebas(fontSize: 34, letterSpacing: 0.01),
+              ),
+            ),
           ],
         ),
       ),
@@ -897,7 +912,7 @@ class _RankedListCard extends StatelessWidget {
                       rows[i].$1,
                       overflow: TextOverflow.ellipsis,
                       style: AppTextStyles.dmSans(
-                        fontSize: 13,
+                        fontSize: 14,
                         fontWeight: FontWeight.w500,
                         color: AppColors.textPrimary,
                       ),
@@ -907,8 +922,8 @@ class _RankedListCard extends StatelessWidget {
                   Text(
                     rows[i].$2,
                     style: AppTextStyles.dmSans(
-                      fontSize: 12,
-                      color: AppColors.accent,
+                      fontSize: 13,
+                      color: AppColors.textMuted,
                     ),
                   ),
                 ],
@@ -963,7 +978,7 @@ class _ProgressListCard extends StatelessWidget {
                           rows[i].$1,
                           overflow: TextOverflow.ellipsis,
                           style: AppTextStyles.dmSans(
-                            fontSize: 13,
+                            fontSize: 14,
                             fontWeight: FontWeight.w500,
                             color: AppColors.textPrimary,
                           ),
@@ -972,7 +987,7 @@ class _ProgressListCard extends StatelessWidget {
                       Text(
                         rows[i].$2,
                         style: AppTextStyles.dmSans(
-                          fontSize: 12,
+                          fontSize: 13,
                           color: AppColors.textMuted,
                         ),
                       ),
@@ -982,7 +997,7 @@ class _ProgressListCard extends StatelessWidget {
                   ClipRRect(
                     borderRadius: BorderRadius.circular(3),
                     child: SizedBox(
-                      height: 3,
+                      height: 6,
                       child: Stack(
                         children: [
                           const ColoredBox(color: AppColors.progressTrack),
@@ -1059,7 +1074,7 @@ class _RatingDistributionCard extends StatelessWidget {
                         children: [
                           const Icon(
                             Icons.star_rounded,
-                            size: 12,
+                            size: 14,
                             color: AppColors.star,
                           ),
                           const SizedBox(width: 2),
@@ -1078,7 +1093,7 @@ class _RatingDistributionCard extends StatelessWidget {
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(3),
                         child: SizedBox(
-                          height: 6,
+                          height: 8,
                           child: Stack(
                             children: [
                               const ColoredBox(color: AppColors.progressTrack),

@@ -39,7 +39,12 @@ public sealed class YtsScraperService
 
     private static HttpClient CreateSharedClient()
     {
-        var http = new HttpClient();
+        // Same Cloudflare range some ISPs block as Torrentio/Comet — fall back to other edge IPs.
+        var http = new HttpClient(new SocketsHttpHandler
+        {
+            ConnectCallback = CloudflareFallbackConnector.ConnectAsync,
+            AutomaticDecompression = System.Net.DecompressionMethods.All,
+        });
         http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (compatible; Pitflix/1.0)");
         http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         http.Timeout = TimeSpan.FromSeconds(20);
@@ -50,24 +55,36 @@ public sealed class YtsScraperService
     {
         try
         {
+            // list_movies with the IMDb id first: movie_details on this mirror hangs until the
+            // timeout (Nov 2026), and list_movies returns the same torrents. Each step is
+            // independent, so one dead endpoint no longer wipes out the others.
             YtsMovie? movie = null;
+            var imdb = imdbId?.Trim();
 
-            if (!string.IsNullOrWhiteSpace(imdbId))
-                movie = await FetchMovieDetailsAsync($"imdb_id={Uri.EscapeDataString(imdbId.Trim())}", ct).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(imdb))
+            {
+                var list = await TryListMoviesAsync(imdb, ct).ConfigureAwait(false);
+                movie = list?.FirstOrDefault(m => string.Equals(m.ImdbCode, imdb, StringComparison.OrdinalIgnoreCase));
+            }
 
             if (movie == null && !string.IsNullOrWhiteSpace(title))
             {
-                var query = Uri.EscapeDataString(title.Trim());
-                var listUrl = $"{ApiBase}/list_movies.json?query_term={query}&limit=20";
-                using var listRes = await Http.GetAsync(listUrl, ct).ConfigureAwait(false);
-                if (listRes.IsSuccessStatusCode)
+                var list = await TryListMoviesAsync(title.Trim(), ct).ConfigureAwait(false);
+                movie = list?.FirstOrDefault(m => m.Year == year &&
+                            string.Equals(m.Title, title.Trim(), StringComparison.OrdinalIgnoreCase))
+                        ?? list?.FirstOrDefault(m => m.Year == year)
+                        ?? list?.FirstOrDefault(m => string.Equals(m.Title, title.Trim(), StringComparison.OrdinalIgnoreCase));
+            }
+
+            if (movie == null && !string.IsNullOrWhiteSpace(imdb))
+            {
+                try
                 {
-                    var listJson = await listRes.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                    var list = JsonSerializer.Deserialize<YtsListResponse>(listJson, JsonOptions);
-                    movie = list?.Data?.Movies?
-                        .FirstOrDefault(m => m.Year == year)
-                        ?? list?.Data?.Movies?.FirstOrDefault(m =>
-                            string.Equals(m.Title, title, StringComparison.OrdinalIgnoreCase));
+                    movie = await FetchMovieDetailsAsync($"imdb_id={Uri.EscapeDataString(imdb)}", ct).ConfigureAwait(false);
+                }
+                catch (Exception) when (!ct.IsCancellationRequested)
+                {
+                    // Endpoint down — nothing more to try.
                 }
             }
 
@@ -83,6 +100,23 @@ public sealed class YtsScraperService
         catch
         {
             return Array.Empty<YtsTorrent>();
+        }
+    }
+
+    /// <summary>list_movies search; null when the request fails (so the caller moves on to its next try).</summary>
+    private static async Task<List<YtsMovie>?> TryListMoviesAsync(string queryTerm, CancellationToken ct)
+    {
+        try
+        {
+            var url = $"{ApiBase}/list_movies.json?query_term={Uri.EscapeDataString(queryTerm)}&limit=20";
+            using var res = await Http.GetAsync(url, ct).ConfigureAwait(false);
+            if (!res.IsSuccessStatusCode) return null;
+            var json = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            return JsonSerializer.Deserialize<YtsListResponse>(json, JsonOptions)?.Data?.Movies;
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            return null;
         }
     }
 
@@ -189,6 +223,9 @@ public sealed class YtsScraperService
         public string? TitleLong { get; set; }
 
         public int Year { get; set; }
+
+        [JsonPropertyName("imdb_code")]
+        public string? ImdbCode { get; set; }
 
         public List<YtsApiTorrent>? Torrents { get; set; }
     }

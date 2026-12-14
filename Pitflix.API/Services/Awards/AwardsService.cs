@@ -30,10 +30,12 @@ public sealed class AwardsService
     private readonly IWebHostEnvironment _env;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ITmdbClientFactory _tmdbClientFactory;
+    private readonly NextBestPictureAwardsSource _nbp;
 
     public AwardsService(IAwardsDataProvider provider, IWebHostEnvironment env, IServiceScopeFactory scopeFactory,
-        ITmdbClientFactory tmdbClientFactory)
+        ITmdbClientFactory tmdbClientFactory, NextBestPictureAwardsSource nbp)
     {
+        _nbp = nbp;
         _provider = provider;
         _env = env;
         _scopeFactory = scopeFactory;
@@ -440,10 +442,25 @@ public sealed class AwardsService
         return dto?.Awards ?? new List<AwardCatalogEntryDto>();
     }
 
+    /// <summary>Name/accent for one award id — curated catalog or a Next Best Picture group.</summary>
+    private async Task<AwardCatalogEntryDto?> GetAwardMetaAsync(string awardId, CancellationToken ct)
+    {
+        if (NextBestPictureAwardsSource.Owns(awardId))
+        {
+            var g = await _nbp.FindGroupAsync(awardId, ct).ConfigureAwait(false);
+            return g == null ? null : NextBestPictureAwardsSource.ToCatalogEntry(g);
+        }
+
+        return (await GetCatalogAsync(ct).ConfigureAwait(false)).FirstOrDefault(x => x.Id == awardId);
+    }
+
     /// <summary>Catalog cards: curated ceremony assets only — never TMDB title posters for hub branding.</summary>
     public async Task<IReadOnlyList<AwardCatalogCardDto>> GetCatalogCardsAsync(CancellationToken ct)
     {
-        var raw = await GetCatalogAsync(ct).ConfigureAwait(false);
+        var raw = (await GetCatalogAsync(ct).ConfigureAwait(false)).ToList();
+        // Extra groups from Next Best Picture, after the curated ceremonies. One small request (disk-cached);
+        // offline with nothing saved, the hub just shows the curated four.
+        raw.AddRange((await _nbp.GetGroupsAsync(ct).ConfigureAwait(false)).Select(NextBestPictureAwardsSource.ToCatalogEntry));
         if (raw.Count == 0)
             return Array.Empty<AwardCatalogCardDto>();
 
@@ -493,7 +510,7 @@ public sealed class AwardsService
         // IMPORTANT (product): year tiles must not reuse award-level art or nominee/movie art as a fallback.
         // If we don't have ceremony poster art for the specific year, return null so the UI shows a branded placeholder.
 
-        var meta = (await GetCatalogAsync(ct).ConfigureAwait(false)).FirstOrDefault(x => x.Id == awardId);
+        var meta = await GetAwardMetaAsync(awardId, ct).ConfigureAwait(false);
         var awardTitle = meta?.Name ?? awardId;
         var accent = meta?.Accent;
 
@@ -538,8 +555,7 @@ public sealed class AwardsService
         if (file == null)
             return null;
 
-        var catalogList = await GetCatalogAsync(ct).ConfigureAwait(false);
-        var catEntryEarly = catalogList.FirstOrDefault(x => x.Id == awardId);
+        var catEntryEarly = await GetAwardMetaAsync(awardId, ct).ConfigureAwait(false);
         var nomineeAccent = catEntryEarly?.Accent;
 
         await using var scope = _scopeFactory.CreateAsyncScope();

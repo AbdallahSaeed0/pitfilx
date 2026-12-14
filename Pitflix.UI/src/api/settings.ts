@@ -25,6 +25,9 @@ export type PitflixSettings = {
   qbittorrentPassword?: string;
   stremioAddonManifestUrl?: string;
   cometAddonManifestUrl?: string;
+  mediaFusionAddonManifestUrl?: string;
+  magnetioAddonManifestUrl?: string;
+  meteorAddonManifestUrl?: string;
   libraryPaths: string[];
   /** Folders scanned automatically every ~2 minutes (in addition to the hourly full library pass). */
   pinnedScanPaths?: string[];
@@ -93,6 +96,9 @@ export const saveSettings = (body: {
   qbittorrentPassword?: string;
   stremioAddonManifestUrl?: string;
   cometAddonManifestUrl?: string;
+  mediaFusionAddonManifestUrl?: string;
+  magnetioAddonManifestUrl?: string;
+  meteorAddonManifestUrl?: string;
   libraryPaths?: string[];
   mediaPlayerPath?: string;
   useBuiltinPlayer?: boolean;

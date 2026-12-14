@@ -1606,8 +1606,11 @@ public sealed class LibraryRepository
     /// <summary>
     /// Removes Continue watching entries for the file linked to this history row. Optionally marks the library movie or episode completed first.
     /// </summary>
+    /// <param name="fromPlayback">The built-in player finished the file (end screen, credits skip,
+    /// auto-advance, close near the end) — recorded so Stats' "Recently completed" includes it.
+    /// False for a manual "mark watched" from Continue watching.</param>
     public async Task<bool> ContinueWatchingDismissAsync(int historyId, bool markLibraryCompleted,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool fromPlayback = false)
     {
         var h = await _db.WatchHistories.AsNoTracking()
             .FirstOrDefaultAsync(x => x.Id == historyId, cancellationToken).ConfigureAwait(false);
@@ -1620,14 +1623,14 @@ public sealed class LibraryRepository
             {
                 var movie = await TryGetMovieByFilePathAsync(h.FilePath, cancellationToken).ConfigureAwait(false);
                 if (movie != null)
-                    await UpdateMovieWatchStatusAsync(movie.Id, WatchStatuses.Completed, cancellationToken)
+                    await UpdateMovieWatchStatusAsync(movie.Id, WatchStatuses.Completed, cancellationToken, fromPlayback)
                         .ConfigureAwait(false);
             }
             else if (string.Equals(h.MediaType, "Series", StringComparison.OrdinalIgnoreCase))
             {
                 var ep = await TryGetEpisodeByFilePathAsync(h.FilePath, cancellationToken).ConfigureAwait(false);
                 if (ep != null)
-                    await UpdateEpisodeWatchStatusAsync(ep.Id, WatchStatuses.Completed, cancellationToken)
+                    await UpdateEpisodeWatchStatusAsync(ep.Id, WatchStatuses.Completed, cancellationToken, fromPlayback)
                         .ConfigureAwait(false);
             }
         }
@@ -1654,7 +1657,9 @@ public sealed class LibraryRepository
     {
         if (durationSeconds <= 0 || positionSeconds < 0)
             return false;
-        const int endToleranceSeconds = 2;
+        // Positions arrive floored to whole seconds and mpv's last reported time-pos sits a little
+        // before the container duration — 2 s missed real finishes (e.g. 8637 of 8640 s).
+        const int endToleranceSeconds = 5;
         return positionSeconds >= durationSeconds - endToleranceSeconds;
     }
 
@@ -2229,22 +2234,28 @@ public sealed class LibraryRepository
     /// uses. Null when unstarted, finished, or under 30 s.
     /// </summary>
     public async Task<(int ResumeSeconds, int DurationSeconds)?> GetMovieResumeProgressAsync(
-        int tmdbId, string? filePath, CancellationToken cancellationToken = default)
+        int tmdbId, string? filePath, CancellationToken cancellationToken = default, bool rewatchOnly = false)
     {
         var path = filePath ?? "";
+        // rewatchOnly (movie already marked watched): only the newest watch counts, and only if it's an
+        // unfinished one still in Continue watching — an old half-watch from before the movie was
+        // finished must not turn "Watch again" back into "Continue watching".
         var row = await _db.WatchHistories.AsNoTracking()
-            .Where(h => h.MediaType == "Movie" && !h.IsCompleted &&
+            .Where(h => h.MediaType == "Movie" &&
+                        (rewatchOnly || !h.IsCompleted) &&
                         ((tmdbId > 0 && h.TmdbId == tmdbId) || (path != "" && h.FilePath == path)))
             .OrderByDescending(h => h.LastHeartbeatAtUtc ?? h.StoppedAt ?? h.OpenedAt)
             .Select(h => new
             {
+                h.IsCompleted,
+                h.SuppressContinueWatching,
                 h.MaxKnownPositionSeconds,
                 h.LastExplicitPositionSeconds,
                 h.EstimatedSeconds,
                 h.FileDurationSeconds,
             })
             .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
-        if (row is null) return null;
+        if (row is null || row.IsCompleted || (rewatchOnly && row.SuppressContinueWatching)) return null;
         var resume = Pitflix.Core.Playback.TrustedResumePolicy.ComputeSeconds(
             row.MaxKnownPositionSeconds, row.LastExplicitPositionSeconds, row.EstimatedSeconds, row.FileDurationSeconds);
         return resume >= 30 ? (resume, row.FileDurationSeconds) : null;
@@ -5635,29 +5646,86 @@ public sealed class LibraryRepository
     public async Task<WatchStatisticsBundle> GetWatchStatisticsBundleAsync(
         TmdbClient? tmdb = null, CancellationToken cancellationToken = default)
     {
-        var now = DateTime.UtcNow;
-        var weekStart = now.Date.AddDays(-(int)now.DayOfWeek);
-        if (weekStart > now.Date) weekStart = weekStart.AddDays(-7);
-        var monthStart = new DateTime(now.Year, now.Month, 1, 0, 0, 0, DateTimeKind.Utc);
+        // Timestamps are stored in UTC; every day/week/hour bucket below is in the user's local time
+        // (the API runs on their machine) — UTC put late-evening viewing on the next day and shifted
+        // the time-of-day chart by the UTC offset.
+        static DateTime ToLocal(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToLocalTime();
+        static DateTime ToUtc(DateTime local) => DateTime.SpecifyKind(local, DateTimeKind.Local).ToUniversalTime();
+        var nowLocal = DateTime.Now;
+        var todayLocal = nowLocal.Date;
+        var weekStartLocal = todayLocal.AddDays(-(int)todayLocal.DayOfWeek);
+        var monthStartLocal = new DateTime(todayLocal.Year, todayLocal.Month, 1);
+        var weekStart = ToUtc(weekStartLocal);
+        var monthStart = ToUtc(monthStartLocal);
 
-        var histories = await _db.WatchHistories.AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false);
-        var totalSeconds = histories.Sum(h => Math.Max(0, h.EstimatedSeconds));
-        var weekSeconds = histories.Where(h => h.OpenedAt >= weekStart).Sum(h => Math.Max(0, h.EstimatedSeconds));
-        var monthSeconds = histories.Where(h => h.OpenedAt >= monthStart).Sum(h => Math.Max(0, h.EstimatedSeconds));
+        // Only rows tied to a real title (library file, streaming or a manual/imported watch) — all of
+        // those carry a TMDB id (library plays are enriched at playback start). Rows without one are
+        // personal files played from My Device / outside the library; they're not movies or series
+        // and used to be counted as "movie" watch time, streak days, viewing habits and rewatches.
+        var histories = (await _db.WatchHistories.AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false))
+            .Where(h => h.TmdbId is > 0)
+            .ToList();
+
+        static bool IsPlaybackSource(WatchHistory h) =>
+            string.Equals(h.Source, "local", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(h.Source, "streaming", StringComparison.OrdinalIgnoreCase);
+
+        // Seconds actually watched per row. For in-app playback EstimatedSeconds is the furthest
+        // POSITION reached, not time spent — every resume re-counted everything before it (a 2.4 h
+        // movie resumed four times added ~5.7 h). Walk each file's sessions in order: a session only
+        // adds what it moved past the previous stop (from 0 if the file had been finished, i.e. a
+        // rewatch), capped by its own wall-clock length. Manual/imported rows keep their runtime.
+        var watchedSecondsById = new Dictionary<int, long>();
+        var rewatchSessions = 0;
+        foreach (var fileGroup in histories
+                     .Where(h => string.Equals(h.Source, "local", StringComparison.OrdinalIgnoreCase) &&
+                                 !string.IsNullOrWhiteSpace(h.FilePath))
+                     .GroupBy(h => h.FilePath, StringComparer.OrdinalIgnoreCase))
+        {
+            long priorPos = 0;
+            var finishedBefore = false;
+            foreach (var h in fileGroup.OrderBy(x => x.OpenedAt))
+            {
+                long pos = Math.Max(0, h.EstimatedSeconds);
+                long gain = pos >= priorPos ? pos - priorPos : pos;
+                if (h.StoppedAt is DateTime stopped)
+                {
+                    var wall = (stopped - (h.StartedAt ?? h.OpenedAt)).TotalSeconds;
+                    if (wall >= 0) gain = Math.Min(gain, (long)wall);
+                }
+                watchedSecondsById[h.Id] = gain;
+
+                if (finishedBefore && gain >= 120) rewatchSessions++;
+                var dur = h.FileDurationSeconds;
+                var finished = dur > 0 && pos >= dur - 30;
+                if (finished)
+                {
+                    finishedBefore = true;
+                    priorPos = 0;
+                }
+                else
+                {
+                    priorPos = h.LastExplicitPositionSeconds > 0 ? h.LastExplicitPositionSeconds : pos;
+                }
+            }
+        }
+        rewatchSessions += histories.Count(h => string.Equals(h.Source, RewatchSource, StringComparison.OrdinalIgnoreCase));
+        long Watched(WatchHistory h) =>
+            watchedSecondsById.TryGetValue(h.Id, out var s) ? s : Math.Max(0, h.EstimatedSeconds);
+
+        var totalSeconds = histories.Sum(Watched);
+        var weekSeconds = histories.Where(h => h.OpenedAt >= weekStart).Sum(Watched);
+        var monthSeconds = histories.Where(h => h.OpenedAt >= monthStart).Sum(Watched);
 
         static bool IsMovieHistory(WatchHistory h) => string.Equals(h.MediaType, "Movie", StringComparison.OrdinalIgnoreCase);
         static bool IsSeriesHistory(WatchHistory h) => string.Equals(h.MediaType, "Series", StringComparison.OrdinalIgnoreCase);
 
-        var movieSecondsTotal = histories.Where(IsMovieHistory).Sum(h => Math.Max(0, h.EstimatedSeconds));
-        var seriesSecondsTotal = histories.Where(IsSeriesHistory).Sum(h => Math.Max(0, h.EstimatedSeconds));
-        var movieSecondsWeek = histories.Where(h => IsMovieHistory(h) && h.OpenedAt >= weekStart)
-            .Sum(h => Math.Max(0, h.EstimatedSeconds));
-        var seriesSecondsWeek = histories.Where(h => IsSeriesHistory(h) && h.OpenedAt >= weekStart)
-            .Sum(h => Math.Max(0, h.EstimatedSeconds));
-        var movieSecondsMonth = histories.Where(h => IsMovieHistory(h) && h.OpenedAt >= monthStart)
-            .Sum(h => Math.Max(0, h.EstimatedSeconds));
-        var seriesSecondsMonth = histories.Where(h => IsSeriesHistory(h) && h.OpenedAt >= monthStart)
-            .Sum(h => Math.Max(0, h.EstimatedSeconds));
+        var movieSecondsTotal = histories.Where(IsMovieHistory).Sum(Watched);
+        var seriesSecondsTotal = histories.Where(IsSeriesHistory).Sum(Watched);
+        var movieSecondsWeek = histories.Where(h => IsMovieHistory(h) && h.OpenedAt >= weekStart).Sum(Watched);
+        var seriesSecondsWeek = histories.Where(h => IsSeriesHistory(h) && h.OpenedAt >= weekStart).Sum(Watched);
+        var movieSecondsMonth = histories.Where(h => IsMovieHistory(h) && h.OpenedAt >= monthStart).Sum(Watched);
+        var seriesSecondsMonth = histories.Where(h => IsSeriesHistory(h) && h.OpenedAt >= monthStart).Sum(Watched);
 
         // Strips a trailing " S01E05"-style episode tag (and any separator glyph before it) off a
         // WatchHistory row's raw title, leaving just the show name — shared by the marathon-record
@@ -5680,8 +5748,11 @@ public sealed class LibraryRepository
         var longestMarathonShowTitle = "";
         var bingeSessions = new List<BingeSessionRow>();
         const int BingeSessionMinEpisodes = 3;
-        foreach (var grp in histories.Where(IsSeriesHistory)
-                     .GroupBy(h => (ShowKey: h.TmdbId?.ToString() ?? h.Title, h.OpenedAt.Date)))
+        // Real viewing sessions only: manual/imported rows (TV Time, Letterboxd, Trakt, rewatch
+        // counts) carry an import date, not a viewing date — one import day produced a "120 episodes
+        // of Arrow in one day" marathon.
+        foreach (var grp in histories.Where(h => IsSeriesHistory(h) && IsPlaybackSource(h))
+                     .GroupBy(h => (ShowKey: h.TmdbId?.ToString() ?? h.Title, Date: ToLocal(h.OpenedAt).Date)))
         {
             // Distinct episodes within the group — history rows can repeat per resume/heartbeat,
             // so count unique (season, episode) pairs (falling back to file path) rather than raw rows.
@@ -5699,7 +5770,7 @@ public sealed class LibraryRepository
 
             if (count >= BingeSessionMinEpisodes)
             {
-                var sessionMinutes = (int)(grp.Sum(h => Math.Max(0, h.EstimatedSeconds)) / 60);
+                var sessionMinutes = (int)(grp.Sum(Watched) / 60);
                 bingeSessions.Add(new BingeSessionRow(
                     CleanShowTitle(grp.First().Title), grp.Key.Date.ToString("yyyy-MM-dd"), count, sessionMinutes));
             }
@@ -5838,8 +5909,8 @@ public sealed class LibraryRepository
         var daySet = new HashSet<DateTime>();
         foreach (var h in histories)
         {
-            daySet.Add(h.OpenedAt.Date);
-            if (h.StoppedAt.HasValue) daySet.Add(h.StoppedAt.Value.Date);
+            daySet.Add(ToLocal(h.OpenedAt).Date);
+            if (h.StoppedAt.HasValue) daySet.Add(ToLocal(h.StoppedAt.Value).Date);
         }
 
         // All movies/shows CompletedAt (not just top 5) so every completion day counts
@@ -5847,33 +5918,35 @@ public sealed class LibraryRepository
             .Where(m => m.IsMatched && m.CompletedAt != null)
             .Select(m => m.CompletedAt!.Value)
             .ToListAsync(cancellationToken).ConfigureAwait(false);
-        foreach (var d in allMovieCompletedDates) daySet.Add(d.Date);
+        foreach (var d in allMovieCompletedDates) daySet.Add(ToLocal(d).Date);
 
         var allShowCompletedDates = await _db.Shows.AsNoTracking()
             .Where(s => s.IsMatched && s.CompletedAt != null)
             .Select(s => s.CompletedAt!.Value)
             .ToListAsync(cancellationToken).ConfigureAwait(false);
-        foreach (var d in allShowCompletedDates) daySet.Add(d.Date);
+        foreach (var d in allShowCompletedDates) daySet.Add(ToLocal(d).Date);
 
         // Episode completions (manual "mark watched" creates no WatchHistory)
         var allEpCompletedDates = await _db.Episodes.AsNoTracking()
             .Where(e => e.CompletedAt != null)
             .Select(e => e.CompletedAt!.Value)
             .ToListAsync(cancellationToken).ConfigureAwait(false);
-        foreach (var d in allEpCompletedDates) daySet.Add(d.Date);
+        foreach (var d in allEpCompletedDates) daySet.Add(ToLocal(d).Date);
 
-        var streak = ComputeWatchStreak(daySet, now.Date);
+        var streak = ComputeWatchStreak(daySet, todayLocal);
         var longestStreakEver = ComputeLongestStreakEver(daySet);
 
         // Time-of-day / day-of-week viewing habits, from raw session start times (OpenedAt) — a
         // different lens than the completion-day activity calendar above (Last7Days): this is about
         // *when* you tend to watch, not what got finished.
+        // Real sessions only (imports carry an import time, often midnight), in local time.
         var hourBuckets = new int[24];
         var dayOfWeekBuckets = new int[7];
-        foreach (var h in histories)
+        foreach (var h in histories.Where(IsPlaybackSource))
         {
-            hourBuckets[h.OpenedAt.Hour]++;
-            dayOfWeekBuckets[(int)h.OpenedAt.DayOfWeek]++;
+            var opened = ToLocal(h.OpenedAt);
+            hourBuckets[opened.Hour]++;
+            dayOfWeekBuckets[(int)opened.DayOfWeek]++;
         }
         var daypartCounts = new WatchDaypartCounts(
             Morning: hourBuckets[5..12].Sum(),
@@ -5885,15 +5958,20 @@ public sealed class LibraryRepository
             .Select((label, i) => new WatchDayOfWeekCount(label, dayOfWeekBuckets[i]))
             .ToList();
 
-        var mWeight = (double)Math.Max(0, moviesCompleted);
-        var sWeight = (double)Math.Max(0, episodesWatched + seriesCompleted);
+        // Share of watch TIME. Counting each episode as much as a whole movie (and adding finished
+        // shows on top of their episodes) skewed this heavily toward series.
+        var mWeight = (double)Math.Max(0, movieSecondsTotal);
+        var sWeight = (double)Math.Max(0, seriesSecondsTotal);
         var sum = mWeight + sWeight;
         var moviePercent = sum > 0 ? 100.0 * mWeight / sum : 50.0;
         var seriesPercent = sum > 0 ? 100.0 * sWeight / sum : 50.0;
 
-        var mRatings = await _db.Movies.AsNoTracking().Where(m => m.IsMatched && m.VoteAverage > 0)
+        // Average TMDB rating of what you've FINISHED (was the whole library, watched or not).
+        var mRatings = await _db.Movies.AsNoTracking()
+            .Where(m => m.IsMatched && m.VoteAverage > 0 && m.WatchStatus == WatchStatuses.Completed)
             .Select(m => m.VoteAverage).ToListAsync(cancellationToken).ConfigureAwait(false);
-        var sRatings = await _db.Shows.AsNoTracking().Where(s => s.IsMatched && s.VoteAverage > 0)
+        var sRatings = await _db.Shows.AsNoTracking()
+            .Where(s => s.IsMatched && s.VoteAverage > 0 && s.WatchStatus == WatchStatuses.Completed)
             .Select(s => s.VoteAverage).ToListAsync(cancellationToken).ConfigureAwait(false);
 
         var mostGenre = topPairs.Count > 0 ? topPairs[0].Genre : "";
@@ -5965,10 +6043,9 @@ public sealed class LibraryRepository
             .ToListAsync(cancellationToken).ConfigureAwait(false);
         networkCounts = networkCounts.OrderByDescending(n => n.Count).ToList();
 
-        var rewatchSessionApprox = histories
-            .Where(h => !string.IsNullOrWhiteSpace(h.FilePath))
-            .GroupBy(h => h.FilePath!, StringComparer.OrdinalIgnoreCase)
-            .Count(g => g.Count() >= 2);
+        // Sessions started after the file had already been finished, plus manual rewatch entries —
+        // counted in the watch-time pass above. (Was "files with 2+ history rows", i.e. any resume.)
+        var rewatchSessionApprox = rewatchSessions;
 
         var recentOrdered = new List<object>();
         foreach (var x in recentCards)
@@ -5981,15 +6058,16 @@ public sealed class LibraryRepository
 
         // Last 7 calendar days (today inclusive) of completions, with the actual titles finished
         // each day — drives the Stats page's daily activity calendar.
-        var sevenDaysAgo = now.Date.AddDays(-6);
+        var sevenDaysAgo = todayLocal.AddDays(-6);
+        var sevenDaysAgoUtc = ToUtc(sevenDaysAgo);
         var last7MovieRows = await _db.Movies.AsNoTracking()
-            .Where(m => m.IsMatched && m.CompletedAt != null && m.CompletedAt >= sevenDaysAgo)
+            .Where(m => m.IsMatched && m.CompletedAt != null && m.CompletedAt >= sevenDaysAgoUtc)
             .Select(m => new { m.CompletedAt, m.Title })
             .ToListAsync(cancellationToken).ConfigureAwait(false);
         var last7EpisodeRows = await (
                 from ep in _db.Episodes.AsNoTracking()
                 join s in _db.Shows.AsNoTracking() on ep.ShowId equals s.Id
-                where ep.CompletedAt != null && ep.CompletedAt >= sevenDaysAgo
+                where ep.CompletedAt != null && ep.CompletedAt >= sevenDaysAgoUtc
                 select new { ep.CompletedAt, ShowTitle = s.Title })
             .ToListAsync(cancellationToken).ConfigureAwait(false);
 
@@ -6001,7 +6079,7 @@ public sealed class LibraryRepository
         }
         void AddDailyActivity(DateTime completedAt, string title)
         {
-            var day = completedAt.Date;
+            var day = ToLocal(completedAt).Date;
             if (!byDay.TryGetValue(day, out var entry))
                 return;
             entry.Count++;

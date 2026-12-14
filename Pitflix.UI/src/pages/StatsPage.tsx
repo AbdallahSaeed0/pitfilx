@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
+import { ArrowLeft, Flame, MonitorPlay, RotateCcw, Star } from "lucide-react";
 import { getWatchStats, type WatchStats } from "../api/watchStats";
-import { HorizontalScrollRow } from "../components/ui/HorizontalScrollRow";
 import { MediaImage } from "../components/ui/MediaImage";
 import { Skeleton } from "../components/ui/Skeleton";
 import type { MediaCard } from "../types/media";
@@ -11,6 +11,14 @@ import { cn } from "../utils/cn";
 
 type Tab = "movies" | "series";
 
+const MOVIE = "#a78bfa";
+const SERIES = "#38bdf8";
+
+const hours = (minutes: number | undefined, digits = 0) => {
+  const h = (minutes ?? 0) / 60;
+  return h.toLocaleString(undefined, { maximumFractionDigits: digits, minimumFractionDigits: digits && h < 1000 ? digits : 0 });
+};
+
 export function StatsPage() {
   const navigate = useNavigate();
   const [tab, setTab] = useState<Tab>("movies");
@@ -18,469 +26,391 @@ export function StatsPage() {
 
   if (isLoading || !data)
     return (
-      <div className="w-full space-y-6 pb-12" aria-busy="true" aria-label="Loading">
-        <Skeleton className="h-7 w-40 rounded-lg" />
-        <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <Skeleton key={i} className="h-24 rounded-xl" />
-          ))}
-        </div>
-        <Skeleton className="h-56 rounded-xl" />
-        <div className="space-y-3">
-          <Skeleton className="h-4 w-32 rounded" />
-          <div className="flex gap-3 overflow-hidden">
-            {Array.from({ length: 8 }).map((_, i) => (
-              <Skeleton key={i} className="h-48 w-32 shrink-0 rounded-xl" />
+      <div className="w-full space-y-5 pb-12" aria-busy="true" aria-label="Loading">
+        <Skeleton className="h-10 w-72 rounded-lg" />
+        <div className="grid gap-4 lg:grid-cols-12">
+          <Skeleton className="h-72 rounded-2xl lg:col-span-5" />
+          <div className="grid grid-cols-2 gap-4 lg:col-span-7">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <Skeleton key={i} className="h-full min-h-28 rounded-2xl" />
             ))}
           </div>
+        </div>
+        <div className="grid gap-4 lg:grid-cols-12">
+          <Skeleton className="h-72 rounded-2xl lg:col-span-7" />
+          <Skeleton className="h-72 rounded-2xl lg:col-span-5" />
         </div>
       </div>
     );
 
-  const hoursTotal = Math.round(data.totalWatchTimeMinutes / 60);
+  const totalHours = (data.totalWatchTimeMinutes ?? 0) / 60;
   const mp = data.movieVsSeries.moviePercent;
   const sp = data.movieVsSeries.seriesPercent;
-  const circ = 2 * Math.PI * 36;
-
-  const movieHrs = Math.round((data.movieWatchTimeMinutes ?? 0) / 60);
-  const seriesHrs = Math.round((data.seriesWatchTimeMinutes ?? 0) / 60);
+  const days = Math.round(totalHours / 24);
 
   return (
-    <div className="w-full space-y-10 pb-14">
-      <div>
+    <div className="w-full space-y-5 pb-14">
+      <header className="space-y-1.5">
         <button
           type="button"
           onClick={() => navigate(-1)}
-          className="mb-3 text-sm text-pitflix-muted transition-colors hover:text-white"
+          className="-ml-1 flex min-h-8 items-center gap-1.5 px-1 text-sm font-semibold text-pitflix-muted transition-colors hover:text-white"
         >
-          ← Back
+          <ArrowLeft className="h-4 w-4" />
+          Back
         </button>
-        <h1 className="text-3xl font-bold tracking-tight text-white">Statistics</h1>
-        <p className="mt-2 max-w-2xl text-sm text-pitflix-subtle">
-          Library completion, momentum, and taste — from watch history and TMDB-backed metadata where available.
-        </p>
-      </div>
+        <h1 className="text-4xl font-bold tracking-tight text-white">Statistics</h1>
+        <p className="text-sm text-pitflix-muted">From your watch history and TMDB metadata.</p>
+      </header>
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard
-          accent="from-violet-500/20 to-transparent"
-          value={`${hoursTotal}h`}
-          label="Total watch time"
-          sub="Estimated from session history"
-        />
-        <StatCard
-          accent="from-rose-500/20 to-transparent"
-          value={`${data.watchStreak}`}
-          label="Day streak"
-          sub={
-            data.longestStreakEver && data.longestStreakEver > data.watchStreak
-              ? `Best ever: ${data.longestStreakEver} days`
-              : "Consecutive days with activity"
-          }
-        />
-        <StatCard
-          accent="from-emerald-500/15 to-transparent"
-          value={String(data.currentlyWatchingCount ?? 0)}
-          label="Currently watching"
-          sub="Shows with progress & a next episode in library"
-        />
-        <StatCard
-          accent="from-orange-500/15 to-transparent"
-          value={String(data.rewatchSessionsApprox ?? 0)}
-          label="Rewatch sessions (est.)"
-          sub="Files played on 2+ separate days"
-        />
-      </div>
-
-      <div className="rounded-2xl border border-pitflix-card/50 bg-gradient-to-b from-pitflix-surface/60 to-pitflix-bg/40 p-6 shadow-lg shadow-black/20">
-        <h2 className="mb-1 text-lg font-semibold text-white">Movies vs series</h2>
-        <p className="mb-5 text-xs text-pitflix-muted">Weighted by completed movies vs episode/series completions</p>
-        <div className="flex flex-col items-center gap-6 sm:flex-row sm:justify-center sm:gap-10">
-          <div className="relative h-32 w-32 shrink-0">
-            <svg viewBox="0 0 80 80" className="h-full w-full -rotate-90">
-              <circle cx="40" cy="40" r="36" fill="none" stroke="rgb(40,40,55)" strokeWidth="8" />
-              <circle
-                cx="40"
-                cy="40"
-                r="36"
-                fill="none"
-                stroke="rgb(139, 92, 246)"
-                strokeWidth="8"
-                strokeDasharray={`${(mp / 100) * circ} ${circ}`}
-                strokeLinecap="round"
-              />
-              <circle
-                cx="40"
-                cy="40"
-                r="36"
-                fill="none"
-                stroke="rgb(167, 139, 250)"
-                strokeWidth="8"
-                strokeDasharray={`${(sp / 100) * circ} ${circ}`}
-                strokeDashoffset={`${-(mp / 100) * circ}`}
-                strokeLinecap="round"
-              />
-            </svg>
-            <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-              <span className="text-lg font-bold text-pitflix-primary">{mp.toFixed(0)}%</span>
-              <span className="text-[10px] text-pitflix-muted">movies</span>
-            </div>
+      {/* Hero: total time + split, beside four headline numbers. */}
+      <section className="grid gap-4 lg:grid-cols-12">
+        <div className="flex flex-col gap-5 rounded-2xl border border-white/[0.07] bg-[radial-gradient(120%_140%_at_0%_0%,rgba(139,92,246,0.28)_0%,rgba(20,20,24,1)_58%)] p-7 lg:col-span-5">
+          <p className="text-xs font-bold uppercase tracking-[0.12em] text-violet-300">Total watch time</p>
+          <div className="flex items-baseline gap-2.5">
+            <p className="text-7xl font-bold leading-none tracking-tight text-white">{Math.round(totalHours).toLocaleString()}</p>
+            <p className="text-xl font-semibold text-pitflix-muted">hours</p>
           </div>
-          <div className="max-w-xs space-y-2 text-sm text-pitflix-muted">
-            <p>
-              <span className="text-pitflix-primary">●</span> Movies {mp.toFixed(0)}% · {movieHrs}h
-            </p>
-            <p>
-              <span className="text-violet-300">●</span> Series {sp.toFixed(0)}% · {seriesHrs}h
-            </p>
-            <p className="border-t border-pitflix-card/40 pt-3 text-xs text-pitflix-subtle">
-              Library language mix: <span className="text-white">{data.topLanguage}</span>
-            </p>
+          <p className="text-sm text-white/75">
+            {days > 0 ? (
+              <>
+                That&apos;s about <strong className="text-white">{days.toLocaleString()} days</strong> of screen time —{" "}
+              </>
+            ) : null}
+            time played plus runtime of logged watches.
+          </p>
+          <div className="space-y-2">
+            <div className="flex h-3 overflow-hidden rounded-full bg-white/[0.08]">
+              <div style={{ width: `${mp}%`, background: MOVIE }} />
+              <div style={{ width: `${sp}%`, background: SERIES }} />
+            </div>
+            <div className="flex flex-wrap justify-between gap-2 text-[13px] text-white/75">
+              <span>
+                <span style={{ color: MOVIE }}>●</span> Movies {mp.toFixed(0)}% · {hours(data.movieWatchTimeMinutes)}h
+              </span>
+              <span>
+                <span style={{ color: SERIES }}>●</span> Series {sp.toFixed(0)}% · {hours(data.seriesWatchTimeMinutes)}h
+              </span>
+            </div>
+            {data.topLanguage ? (
+              <p className="text-xs text-pitflix-subtle">
+                Mostly in <span className="text-white/80">{data.topLanguage}</span>
+              </p>
+            ) : null}
           </div>
         </div>
-      </div>
 
-      <Last7DaysCard days={data.last7Days ?? []} />
+        <div className="grid gap-4 sm:grid-cols-2 lg:col-span-7">
+          <HeadlineCard
+            icon={<Flame className="h-6 w-6" />}
+            tint="bg-orange-400/15 text-orange-400"
+            value={`${data.watchStreak} ${data.watchStreak === 1 ? "day" : "days"}`}
+            label={
+              data.longestStreakEver && data.longestStreakEver > data.watchStreak
+                ? `Current streak · best ever ${data.longestStreakEver} days`
+                : "Current streak · consecutive days with activity"
+            }
+          />
+          <HeadlineCard
+            icon={<MonitorPlay className="h-6 w-6" />}
+            tint="bg-sky-400/15 text-sky-400"
+            value={`${data.currentlyWatchingCount ?? 0} ${(data.currentlyWatchingCount ?? 0) === 1 ? "show" : "shows"}`}
+            label="Currently watching, with a next episode ready"
+          />
+          <HeadlineCard
+            icon={<RotateCcw className="h-6 w-6" />}
+            tint="bg-violet-400/15 text-violet-300"
+            value={String(data.rewatchSessionsApprox ?? 0)}
+            label="Rewatch sessions (estimated)"
+          />
+          <HeadlineCard
+            icon={<Star className="h-6 w-6" />}
+            tint="bg-yellow-400/12 text-yellow-400"
+            value={data.averageMovieRating.toFixed(1)}
+            label="Average TMDB rating of movies you finished"
+          />
+        </div>
+      </section>
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        <BingeSessionsCard sessions={data.bingeSessions ?? []} />
+      <section className="grid gap-4 lg:grid-cols-12">
+        <Last7DaysCard days={data.last7Days ?? []} />
         <WatchingHabitsCard daypart={data.watchByDaypart} byDayOfWeek={data.watchByDayOfWeek ?? []} />
-      </div>
+      </section>
 
-      <div className="flex gap-2 rounded-full bg-pitflix-card/40 p-1.5 w-fit">
-        <TabButton active={tab === "movies"} onClick={() => setTab("movies")}>
-          Movies
-        </TabButton>
-        <TabButton active={tab === "series"} onClick={() => setTab("series")}>
-          Series
-        </TabButton>
-      </div>
-
-      {tab === "movies" ? (
-        <MoviesTab data={data} navigate={navigate} />
-      ) : (
-        <SeriesTab data={data} navigate={navigate} />
-      )}
+      <section className="space-y-5 rounded-2xl border border-white/[0.07] bg-[#141418] p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-2xl font-bold tracking-tight text-white">Deep dive</h2>
+          <div role="tablist" aria-label="Media type" className="flex gap-1 rounded-xl border border-white/[0.07] bg-[#0f0f12] p-1">
+            {(["movies", "series"] as const).map((t) => (
+              <button
+                key={t}
+                type="button"
+                role="tab"
+                aria-selected={tab === t}
+                onClick={() => setTab(t)}
+                className={cn(
+                  "min-h-10 rounded-lg px-5 text-sm font-semibold capitalize transition-colors",
+                  tab === t ? "bg-pitflix-primary text-white" : "text-pitflix-muted hover:text-white",
+                )}
+              >
+                {t}
+              </button>
+            ))}
+          </div>
+        </div>
+        {tab === "movies" ? <MoviesTab data={data} navigate={navigate} /> : <SeriesTab data={data} navigate={navigate} />}
+      </section>
     </div>
   );
 }
 
-function TabButton({
-  active,
-  onClick,
-  children,
-}: {
-  active: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
-}) {
+function HeadlineCard({ icon, tint, value, label }: { icon: ReactNode; tint: string; value: string; label: string }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={cn(
-        "rounded-full px-5 py-1.5 text-sm font-medium transition-colors",
-        active ? "bg-pitflix-primary text-white" : "text-pitflix-muted hover:text-white",
-      )}
-    >
-      {children}
-    </button>
-  );
-}
-
-function MoviesTab({
-  data,
-  navigate,
-}: {
-  data: WatchStats;
-  navigate: (path: string) => void;
-}) {
-  const movieHrs = (((data.movieWatchTimeMinutes ?? 0)) / 60).toFixed(1);
-  const movieWeekHrs = (((data.movieWatchTimeMinutesWeek ?? 0)) / 60).toFixed(1);
-  const movieMonthHrs = (((data.movieWatchTimeMinutesMonth ?? 0)) / 60).toFixed(1);
-
-  return (
-    <div className="space-y-6">
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard
-          accent="from-amber-500/20 to-transparent"
-          value={`${movieHrs}h`}
-          label="Time spent watching movies"
-          sub="Estimated from session history"
-        />
-        <StatCard
-          accent="from-amber-500/15 to-transparent"
-          value={String(data.totalMoviesWatched)}
-          label="Movies completed"
-          sub="Marked finished in library"
-        />
-        <StatCard
-          accent="from-sky-500/15 to-transparent"
-          value={`${movieWeekHrs}h`}
-          label="This week"
-          sub="Movie watch time (UTC)"
-        />
-        <StatCard
-          accent="from-fuchsia-500/15 to-transparent"
-          value={`${movieMonthHrs}h`}
-          label="This month"
-          sub="Movie watch time"
-        />
-      </div>
-
-      <div className="grid gap-6 lg:grid-cols-2">
-        <DecadeCard
-          title="Completed by decade"
-          sub="Based on release year on completed movies (library metadata)"
-          decadeTop={data.decadeTopMovies ?? []}
-        />
-        <GenreCard title="Top genres" sub="From completed movies with genre metadata" genres={data.topMovieGenres ?? []} />
-      </div>
-
-      <RecentlyCompletedCard
-        items={data.recentlyCompletedMovies ?? []}
-        navigate={navigate}
-        toPath={(id) => `/movie/${id}`}
-        emptyText="Nothing finished recently — keep watching!"
-      />
-
-      <div className="rounded-2xl border border-pitflix-card/50 bg-pitflix-surface/35 p-6">
-        <p className="text-xs text-pitflix-subtle">
-          Avg TMDB rating — movies: <span className="text-white">{data.averageMovieRating.toFixed(1)}</span>
-        </p>
+    <div className="flex items-center gap-4 rounded-2xl border border-white/[0.07] bg-[#141418] p-5">
+      <div className={cn("flex h-12 w-12 shrink-0 items-center justify-center rounded-xl", tint)}>{icon}</div>
+      <div className="min-w-0">
+        <p className="text-3xl font-bold tracking-tight text-white">{value}</p>
+        <p className="mt-0.5 text-xs text-pitflix-muted">{label}</p>
       </div>
     </div>
   );
 }
 
-function SeriesTab({
-  data,
-  navigate,
-}: {
-  data: WatchStats;
-  navigate: (path: string) => void;
-}) {
-  const seriesHrs = (((data.seriesWatchTimeMinutes ?? 0)) / 60).toFixed(1);
-  const seriesWeekHrs = (((data.seriesWatchTimeMinutesWeek ?? 0)) / 60).toFixed(1);
-  const seriesMonthHrs = (((data.seriesWatchTimeMinutesMonth ?? 0)) / 60).toFixed(1);
-  const networkCounts = data.networkCounts ?? [];
-  const maxNetwork = Math.max(1, ...networkCounts.map((n) => n.count));
+function MiniStat({ value, label, sub }: { value: string; label: string; sub?: string }) {
+  return (
+    <div className="rounded-xl bg-white/[0.04] p-4">
+      <p className="text-2xl font-bold tracking-tight text-white">{value}</p>
+      <p className="text-xs text-pitflix-muted">{label}</p>
+      {sub ? <p className="mt-0.5 truncate text-[11px] text-pitflix-subtle" title={sub}>{sub}</p> : null}
+    </div>
+  );
+}
 
+function MoviesTab({ data, navigate }: { data: WatchStats; navigate: (path: string) => void }) {
   return (
     <div className="space-y-6">
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard
-          accent="from-sky-500/20 to-transparent"
-          value={`${seriesHrs}h`}
-          label="Time spent watching series"
-          sub="Estimated from session history"
-        />
-        <StatCard
-          accent="from-sky-500/15 to-transparent"
-          value={`${data.totalEpisodesWatched}`}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <MiniStat value={`${hours(data.movieWatchTimeMinutes, 1)}h`} label="Watching movies" />
+        <MiniStat value={data.totalMoviesWatched.toLocaleString()} label="Movies completed" />
+        <MiniStat value={`${hours(data.movieWatchTimeMinutesWeek, 1)}h`} label="This week" />
+        <MiniStat value={`${hours(data.movieWatchTimeMinutesMonth, 1)}h`} label="This month" />
+      </div>
+      <div className="grid gap-6 lg:grid-cols-3">
+        <GenreBars genres={data.topMovieGenres ?? []} color={MOVIE} />
+        <DecadeColumns decades={data.decadeTopMovies ?? []} color={SERIES} />
+        <RecentList items={data.recentlyCompletedMovies ?? []} navigate={navigate} toPath={(id) => `/movie/${id}`} />
+      </div>
+    </div>
+  );
+}
+
+function SeriesTab({ data, navigate }: { data: WatchStats; navigate: (path: string) => void }) {
+  const networks = data.networkCounts ?? [];
+  const maxNetwork = Math.max(1, ...networks.map((n) => n.count));
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <MiniStat value={`${hours(data.seriesWatchTimeMinutes, 1)}h`} label="Watching series" />
+        <MiniStat
+          value={data.totalEpisodesWatched.toLocaleString()}
           label="Episodes completed"
           sub={`${data.totalSeriesCompleted} series fully done`}
         />
-        <StatCard
-          accent="from-cyan-500/15 to-transparent"
-          value={String(data.episodesCompletedThisWeek ?? 0)}
-          label="Episodes this week"
-          sub="Finished episodes (UTC week)"
-        />
-        <StatCard
-          accent="from-rose-500/15 to-transparent"
+        <MiniStat value={String(data.episodesCompletedThisWeek ?? 0)} label="Episodes this week" />
+        <MiniStat value={`${(data.seriesCompletionPercent ?? 0).toFixed(0)}%`} label="Series completion" />
+        <MiniStat value={`${hours(data.seriesWatchTimeMinutesWeek, 1)}h`} label="This week" />
+        <MiniStat value={`${hours(data.seriesWatchTimeMinutesMonth, 1)}h`} label="This month" />
+        <MiniStat value={String(data.showsWatchingLibrary ?? 0)} label="Series watching" />
+        <MiniStat
           value={String(data.longestMarathonEpisodes ?? 0)}
-          label="Longest marathon"
-          sub={
-            data.longestMarathonShowTitle
-              ? `Episodes of "${data.longestMarathonShowTitle}" in one day`
-              : "Episodes of the same show in one day"
-          }
+          label="Longest marathon (episodes in a day)"
+          sub={data.longestMarathonShowTitle ?? undefined}
         />
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard
-          accent="from-emerald-500/15 to-transparent"
-          value={`${seriesWeekHrs}h`}
-          label="This week"
-          sub="Series watch time (UTC)"
-        />
-        <StatCard
-          accent="from-orange-500/15 to-transparent"
-          value={`${seriesMonthHrs}h`}
-          label="This month"
-          sub="Series watch time"
-        />
-        <StatCard
-          accent="from-fuchsia-500/15 to-transparent"
-          value={`${(data.seriesCompletionPercent ?? 0).toFixed(0)}%`}
-          label="Series completion"
-          sub="Matched series marked fully completed"
-        />
-        <StatCard
-          accent="from-violet-500/15 to-transparent"
-          value={String(data.showsWatchingLibrary ?? 0)}
-          label="Series watching"
-          sub="Library watch status “Watching”"
-        />
+      <div className="grid gap-6 lg:grid-cols-3">
+        <GenreBars genres={data.topSeriesGenres ?? []} color={SERIES} />
+        <DecadeColumns decades={data.decadeTopSeries ?? []} color={MOVIE} />
+        <RecentList items={data.recentlyCompletedSeries ?? []} navigate={navigate} toPath={(id) => `/series/${id}`} />
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        <DecadeCard
-          title="Completed by decade"
-          sub="Based on release year on completed series (library metadata)"
-          decadeTop={data.decadeTopSeries ?? []}
-        />
-        <GenreCard title="Top genres" sub="From completed series with genre metadata" genres={data.topSeriesGenres ?? []} />
-      </div>
+      <BingeSessions sessions={data.bingeSessions ?? []} />
 
-      <div className="rounded-2xl border border-pitflix-card/50 bg-gradient-to-b from-pitflix-surface/60 to-pitflix-bg/40 p-6 shadow-lg shadow-black/20">
-        <h2 className="mb-1 text-lg font-semibold text-white">Series by network</h2>
-        <p className="mb-5 text-xs text-pitflix-muted">
-          Completed or in-progress matched series, grouped by originating network/streaming service (TMDB)
-        </p>
-        <div className="space-y-4">
-          {networkCounts.length === 0 ? (
-            <p className="text-sm text-pitflix-muted">
-              Network data fills in gradually from TMDB as you revisit this page.
-            </p>
-          ) : (
-            networkCounts.map((n) => (
-              <div key={n.network}>
-                <div className="mb-1.5 flex justify-between text-xs">
-                  <span className="font-medium text-white">{n.network}</span>
-                  <span className="text-pitflix-muted">{n.count} series</span>
-                </div>
-                <div className="h-2 w-full overflow-hidden rounded-full bg-pitflix-bg">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-pitflix-primary to-violet-400"
-                    style={{ width: `${Math.min(100, (100 * n.count) / maxNetwork)}%` }}
-                  />
-                </div>
-              </div>
-            ))
-          )}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h3 className="text-sm font-bold text-white">By network</h3>
+          <p className="text-xs text-pitflix-muted">Completed or in-progress series, by network (TMDB)</p>
         </div>
+        {networks.length === 0 ? (
+          <p className="text-sm text-pitflix-muted">Network data fills in gradually from TMDB as you revisit this page.</p>
+        ) : (
+          <div className="grid gap-x-8 gap-y-3 sm:grid-cols-2">
+            {networks.map((n) => (
+              <Bar key={n.network} label={n.network} value={`${n.count}`} ratio={n.count / maxNetwork} color={SERIES} />
+            ))}
+          </div>
+        )}
       </div>
+    </div>
+  );
+}
 
-      <RecentlyCompletedCard
-        items={data.recentlyCompletedSeries ?? []}
-        navigate={navigate}
-        toPath={(id) => `/series/${id}`}
-        emptyText="Nothing finished recently — keep watching!"
-      />
-
-      <div className="rounded-2xl border border-pitflix-card/50 bg-pitflix-surface/35 p-6">
-        <p className="text-xs text-pitflix-subtle">
-          Avg TMDB rating — series: <span className="text-white">{data.averageSeriesRating.toFixed(1)}</span>
-        </p>
+function Bar({ label, value, ratio, color }: { label: string; value: string; ratio: number; color: string }) {
+  return (
+    <div className="space-y-1.5">
+      <div className="flex justify-between gap-2 text-[13px]">
+        <span className="truncate text-white">{label}</span>
+        <span className="shrink-0 text-pitflix-muted">{value}</span>
       </div>
+      <div className="h-2 overflow-hidden rounded-full bg-white/[0.06]">
+        <div className="h-full rounded-full" style={{ width: `${Math.min(100, ratio * 100)}%`, background: color }} />
+      </div>
+    </div>
+  );
+}
+
+function GenreBars({ genres, color }: { genres: { genre: string; count: number }[]; color: string }) {
+  const max = Math.max(1, genres[0]?.count ?? 1);
+  return (
+    <div className="space-y-3">
+      <h3 className="text-sm font-bold text-white">Top genres</h3>
+      {genres.length === 0 ? (
+        <p className="text-sm text-pitflix-muted">Complete a few titles with genres to see this fill in.</p>
+      ) : (
+        genres.slice(0, 6).map((g) => (
+          <Bar key={g.genre} label={g.genre} value={`${g.count}`} ratio={g.count / max} color={color} />
+        ))
+      )}
+    </div>
+  );
+}
+
+/** Oldest decade first, as columns. Labels shortened ("2010s" → "10s") so 6+ fit. */
+function DecadeColumns({ decades, color }: { decades: { decade: string; count: number }[]; color: string }) {
+  const sorted = [...decades].sort((a, b) => a.decade.localeCompare(b.decade));
+  const max = Math.max(1, ...sorted.map((d) => d.count));
+  return (
+    <div className="space-y-3">
+      <h3 className="text-sm font-bold text-white">By decade</h3>
+      {sorted.length === 0 ? (
+        <p className="text-sm text-pitflix-muted">Complete a few dated titles to see decade spread.</p>
+      ) : (
+        <div className="flex h-44 items-end gap-2">
+          {sorted.map((d) => (
+            <div key={d.decade} className="flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1.5" title={`${d.decade}: ${d.count}`}>
+              <span className="text-[11px] font-bold text-white">{d.count}</span>
+              <div
+                className="w-full rounded-md"
+                style={{ height: `${Math.max(3, (d.count / max) * 120)}px`, background: color }}
+              />
+              <span className="text-[11px] text-pitflix-muted">{d.decade.length === 5 ? d.decade.slice(2) : d.decade}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function RecentList({
+  items,
+  navigate,
+  toPath,
+}: {
+  items: MediaCard[];
+  navigate: (path: string) => void;
+  toPath: (id: number | string) => string;
+}) {
+  return (
+    <div className="space-y-1">
+      <h3 className="mb-2 text-sm font-bold text-white">Recently completed</h3>
+      {items.length === 0 ? (
+        <p className="text-sm text-pitflix-muted">Nothing finished recently — keep watching!</p>
+      ) : (
+        items.slice(0, 5).map((item) => (
+          <button
+            key={`${item.id}-recent`}
+            type="button"
+            onClick={() => navigate(toPath(item.id))}
+            className="flex min-h-11 w-full items-center gap-3 rounded-lg px-1 py-1 text-left transition-colors hover:bg-white/[0.04]"
+          >
+            <MediaImage
+              src={toPosterSrc(item.selectedPosterPath || item.posterLocalPath || item.posterRemoteUrl)}
+              alt=""
+              className="h-11 w-[30px] shrink-0 rounded-md bg-white/[0.06]"
+              imgClassName="h-full w-full object-cover"
+              fallbackText={item.title.slice(0, 2)}
+            />
+            <span className="truncate text-[13px] font-semibold text-white">{item.title}</span>
+          </button>
+        ))
+      )}
     </div>
   );
 }
 
 function Last7DaysCard({ days }: { days: { date: string; count: number; titles: string[] }[] }) {
-  const maxCount = Math.max(1, ...days.map((d) => d.count));
+  const max = Math.max(1, ...days.map((d) => d.count));
   const todayStr = new Date().toISOString().slice(0, 10);
-
-  const intensityClass = (count: number) => {
-    if (count <= 0) return "bg-pitflix-bg border-pitflix-card/50";
-    const ratio = count / maxCount;
-    if (ratio >= 0.75) return "bg-pitflix-primary border-pitflix-primary";
-    if (ratio >= 0.4) return "bg-pitflix-primary/60 border-pitflix-primary/60";
-    return "bg-pitflix-primary/25 border-pitflix-primary/25";
-  };
-
+  const finished = days.flatMap((d) =>
+    d.titles.map((t) => ({
+      key: `${d.date}-${t}`,
+      day: new Date(`${d.date}T00:00:00`).toLocaleDateString(undefined, { weekday: "short" }),
+      title: t,
+    })),
+  );
   return (
-    <div className="rounded-2xl border border-pitflix-card/50 bg-gradient-to-b from-pitflix-surface/60 to-pitflix-bg/40 p-6 shadow-lg shadow-black/20">
-      <h2 className="mb-1 text-lg font-semibold text-white">Last 7 days</h2>
-      <p className="mb-5 text-xs text-pitflix-muted">Movies and episodes finished each day</p>
+    <div className="flex flex-col gap-4 rounded-2xl border border-white/[0.07] bg-[#141418] p-6 lg:col-span-7">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-xl font-bold tracking-tight text-white">Last 7 days</h2>
+        <p className="text-xs text-pitflix-muted">Movies and episodes finished</p>
+      </div>
       {days.length === 0 ? (
         <p className="text-sm text-pitflix-muted">No activity yet this week.</p>
       ) : (
-        <div className="grid grid-cols-7 gap-2">
+        <div className="grid h-48 grid-cols-7 items-end gap-2.5">
           {days.map((d) => {
-            const dt = new Date(`${d.date}T00:00:00`);
-            const dayLabel = dt.toLocaleDateString(undefined, { weekday: "short" });
-            const dateLabel = dt.toLocaleDateString(undefined, { month: "short", day: "numeric" });
             const isToday = d.date === todayStr;
+            const label = new Date(`${d.date}T00:00:00`).toLocaleDateString(undefined, { weekday: "short" });
             return (
               <div
                 key={d.date}
-                className="flex flex-col items-center gap-1.5"
+                className="flex h-full flex-col items-center justify-end gap-2"
                 title={d.titles.length > 0 ? d.titles.join(", ") : "Nothing finished"}
               >
-                <p className={cn("text-[10px] font-medium uppercase tracking-wide", isToday ? "text-pitflix-primary" : "text-pitflix-subtle")}>
-                  {dayLabel}
-                </p>
+                <span className="text-[13px] font-bold text-white">{d.count > 0 ? d.count : ""}</span>
                 <div
+                  className="w-full rounded-lg"
+                  style={{
+                    height: d.count > 0 ? `${Math.max(16, (d.count / max) * 120)}px` : "6px",
+                    background: d.count > 0 ? "linear-gradient(180deg,#a78bfa,#7c3aed)" : "rgba(255,255,255,0.08)",
+                  }}
+                />
+                <span
                   className={cn(
-                    "flex h-14 w-full items-center justify-center rounded-lg border text-sm font-bold text-white",
-                    intensityClass(d.count),
+                    "text-[11px] font-bold uppercase tracking-[0.08em]",
+                    isToday ? "text-violet-300" : "text-pitflix-muted",
                   )}
                 >
-                  {d.count > 0 ? d.count : ""}
-                </div>
-                <p className="text-[9px] text-pitflix-subtle">{dateLabel}</p>
-                {d.titles.length > 0 ? (
-                  <div className="mt-0.5 w-full space-y-0.5">
-                    {d.titles.slice(0, 3).map((t) => (
-                      <p key={t} className="truncate text-center text-[9px] leading-tight text-white/60" title={t}>
-                        {t}
-                      </p>
-                    ))}
-                    {d.titles.length > 3 ? (
-                      <p className="text-center text-[9px] text-pitflix-subtle">+{d.titles.length - 3} more</p>
-                    ) : null}
-                  </div>
-                ) : null}
+                  {label}
+                </span>
               </div>
             );
           })}
         </div>
       )}
-    </div>
-  );
-}
-
-function BingeSessionsCard({
-  sessions,
-}: {
-  sessions: { showTitle: string; date: string; episodeCount: number; totalMinutes: number }[];
-}) {
-  return (
-    <div className="rounded-2xl border border-pitflix-card/50 bg-gradient-to-b from-pitflix-surface/60 to-pitflix-bg/40 p-6 shadow-lg shadow-black/20">
-      <h2 className="mb-1 text-lg font-semibold text-white">Binge sessions</h2>
-      <p className="mb-5 text-xs text-pitflix-muted">Days with 3+ episodes of the same show back to back</p>
-      {sessions.length === 0 ? (
-        <p className="text-sm text-pitflix-muted">
-          No binge sessions yet — watch 3 or more episodes of a show on the same day to see it here.
-        </p>
-      ) : (
-        <div className="space-y-3">
-          {sessions.map((s, i) => {
-            const dt = new Date(`${s.date}T00:00:00`);
-            const dateLabel = dt.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-            const hrs = s.totalMinutes >= 60 ? `${(s.totalMinutes / 60).toFixed(1)}h` : `${s.totalMinutes}m`;
-            return (
-              <div
-                key={`${s.showTitle}-${s.date}-${i}`}
-                className="flex items-center justify-between gap-3 rounded-xl border border-pitflix-card/40 bg-pitflix-card/30 px-4 py-3"
-              >
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold text-white">{s.showTitle}</p>
-                  <p className="text-xs text-pitflix-subtle">{dateLabel}</p>
-                </div>
-                <div className="shrink-0 text-right">
-                  <p className="text-sm font-bold text-pitflix-primary">{s.episodeCount} eps</p>
-                  <p className="text-xs text-pitflix-subtle">{hrs}</p>
-                </div>
-              </div>
-            );
-          })}
+      {finished.length > 0 ? (
+        <div className="flex flex-wrap gap-2">
+          {finished.slice(0, 8).map((f) => (
+            <span key={f.key} className="max-w-full truncate rounded-lg bg-white/[0.05] px-2.5 py-1.5 text-xs text-white/75">
+              {f.day} · {f.title}
+            </span>
+          ))}
+          {finished.length > 8 ? (
+            <span className="rounded-lg px-2.5 py-1.5 text-xs text-pitflix-subtle">+{finished.length - 8} more</span>
+          ) : null}
         </div>
-      )}
+      ) : null}
     </div>
   );
 }
@@ -492,200 +422,99 @@ function WatchingHabitsCard({
   daypart?: { morning: number; afternoon: number; evening: number; night: number };
   byDayOfWeek: { day: string; count: number }[];
 }) {
-  const dayparts = [
-    { label: "Morning", sub: "5am–12pm", value: daypart?.morning ?? 0 },
-    { label: "Afternoon", sub: "12pm–5pm", value: daypart?.afternoon ?? 0 },
-    { label: "Evening", sub: "5pm–9pm", value: daypart?.evening ?? 0 },
-    { label: "Night", sub: "9pm–5am", value: daypart?.night ?? 0 },
+  const parts = [
+    { label: "Morning", value: daypart?.morning ?? 0 },
+    { label: "Afternoon", value: daypart?.afternoon ?? 0 },
+    { label: "Evening", value: daypart?.evening ?? 0 },
+    { label: "Night", value: daypart?.night ?? 0 },
   ];
-  const maxDaypart = Math.max(1, ...dayparts.map((d) => d.value));
+  const partTotal = parts.reduce((s, p) => s + p.value, 0);
   const maxDay = Math.max(1, ...byDayOfWeek.map((d) => d.count));
-  const totalSessions = dayparts.reduce((sum, d) => sum + d.value, 0);
-
+  const topDay = byDayOfWeek.reduce<{ day: string; count: number } | null>((b, d) => (!b || d.count > b.count ? d : b), null);
+  const topPart = parts.reduce((b, p) => (p.value > b.value ? p : b), parts[0]!);
   return (
-    <div className="rounded-2xl border border-pitflix-card/50 bg-gradient-to-b from-pitflix-surface/60 to-pitflix-bg/40 p-6 shadow-lg shadow-black/20">
-      <h2 className="mb-1 text-lg font-semibold text-white">Watching habits</h2>
-      <p className="mb-5 text-xs text-pitflix-muted">When you tend to watch, from session start times</p>
-      {totalSessions === 0 ? (
+    <div className="flex flex-col gap-4 rounded-2xl border border-white/[0.07] bg-[#141418] p-6 lg:col-span-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-xl font-bold tracking-tight text-white">When you watch</h2>
+        <p className="text-xs text-pitflix-muted">From session start times</p>
+      </div>
+      {byDayOfWeek.length === 0 && partTotal === 0 ? (
         <p className="text-sm text-pitflix-muted">Not enough session history yet to see a pattern.</p>
       ) : (
-        <div className="space-y-6">
-          <div className="grid grid-cols-4 gap-2">
-            {dayparts.map((d) => (
-              <div key={d.label} className="flex flex-col items-center gap-2">
-                <div className="flex h-20 w-full items-end justify-center rounded-lg bg-pitflix-bg">
-                  <div
-                    className="w-full rounded-lg bg-gradient-to-t from-pitflix-primary to-violet-400"
-                    style={{ height: `${Math.max(6, (100 * d.value) / maxDaypart)}%` }}
-                    title={`${d.value} sessions`}
-                  />
-                </div>
-                <p className="text-xs font-medium text-white">{d.label}</p>
-                <p className="text-[10px] text-pitflix-subtle">{d.sub}</p>
-              </div>
-            ))}
-          </div>
-
-          <div className="space-y-2 border-t border-pitflix-card/40 pt-4">
+        <>
+          <div className="space-y-2">
             {byDayOfWeek.map((d) => (
-              <div key={d.day} className="flex items-center gap-3">
-                <span className="w-8 shrink-0 text-xs font-medium text-pitflix-muted">{d.day}</span>
-                <div className="h-2 flex-1 overflow-hidden rounded-full bg-pitflix-bg">
+              <div key={d.day} className="grid grid-cols-[40px_minmax(0,1fr)_40px] items-center gap-2.5">
+                <span className="text-xs font-semibold text-pitflix-muted">{d.day}</span>
+                <div className="h-3.5 overflow-hidden rounded-full bg-white/[0.06]">
                   <div
-                    className="h-full rounded-full bg-gradient-to-r from-pitflix-primary to-violet-400"
-                    style={{ width: `${Math.min(100, (100 * d.count) / maxDay)}%` }}
+                    className="h-full rounded-full"
+                    style={{ width: `${(d.count / maxDay) * 100}%`, background: d === topDay ? "#a78bfa" : "#5b4a8f" }}
                   />
                 </div>
-                <span className="w-6 shrink-0 text-right text-xs text-pitflix-subtle">{d.count}</span>
+                <span className="text-right text-xs font-bold text-white">{d.count}</span>
               </div>
             ))}
           </div>
+          {partTotal > 0 ? (
+            <div className="grid grid-cols-4 gap-2 border-t border-white/[0.06] pt-4">
+              {parts.map((p) => (
+                <div key={p.label} className="rounded-lg bg-white/[0.04] px-2 py-2 text-center">
+                  <p className="text-sm font-bold text-white">{Math.round((p.value / partTotal) * 100)}%</p>
+                  <p className="text-[11px] text-pitflix-muted">{p.label}</p>
+                </div>
+              ))}
+            </div>
+          ) : null}
+          {topDay && topDay.count > 0 ? (
+            <p className="text-[13px] text-white/75">
+              {topDay.day} is your big day — {topDay.count.toLocaleString()} sessions
+              {partTotal > 0 ? `, mostly in the ${topPart.label.toLowerCase()}` : ""}.
+            </p>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
+}
+
+function BingeSessions({
+  sessions,
+}: {
+  sessions: { showTitle: string; date: string; episodeCount: number; totalMinutes: number }[];
+}) {
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="text-sm font-bold text-white">Binge sessions</h3>
+        <p className="text-xs text-pitflix-muted">3+ episodes of one show in a day</p>
+      </div>
+      {sessions.length === 0 ? (
+        <p className="text-sm text-pitflix-muted">
+          No binge sessions yet — watch 3 or more episodes of a show on the same day to see it here.
+        </p>
+      ) : (
+        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+          {sessions.map((s, i) => {
+            const date = new Date(`${s.date}T00:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+            const time = s.totalMinutes >= 60 ? `${(s.totalMinutes / 60).toFixed(1)}h` : `${s.totalMinutes}m`;
+            return (
+              <div key={`${s.showTitle}-${s.date}-${i}`} className="flex items-center gap-3 rounded-xl bg-white/[0.04] p-3">
+                <div className="flex h-11 w-11 shrink-0 flex-col items-center justify-center rounded-lg bg-sky-400/15 text-sky-300">
+                  <span className="text-base font-bold leading-none">{s.episodeCount}</span>
+                  <span className="text-[9px] font-bold">EPS</span>
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-[13px] font-semibold text-white">{s.showTitle}</p>
+                  <p className="text-xs text-pitflix-muted">
+                    {date} · {time}
+                  </p>
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
-    </div>
-  );
-}
-
-function DecadeCard({
-  title,
-  sub,
-  decadeTop,
-}: {
-  title: string;
-  sub: string;
-  decadeTop: { decade: string; count: number }[];
-}) {
-  const maxD = Math.max(1, ...decadeTop.map((x) => x.count));
-  return (
-    <div className="rounded-2xl border border-pitflix-card/50 bg-gradient-to-b from-pitflix-surface/60 to-pitflix-bg/40 p-6 shadow-lg shadow-black/20">
-      <h2 className="mb-1 text-lg font-semibold text-white">{title}</h2>
-      <p className="mb-5 text-xs text-pitflix-muted">{sub}</p>
-      <div className="space-y-4">
-        {decadeTop.length === 0 ? (
-          <p className="text-sm text-pitflix-muted">Complete a few dated titles to see decade spread.</p>
-        ) : (
-          decadeTop.map((d) => (
-            <div key={d.decade}>
-              <div className="mb-1.5 flex justify-between text-xs">
-                <span className="font-medium text-white">{d.decade}</span>
-                <span className="text-pitflix-muted">{d.count} completed</span>
-              </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-pitflix-bg">
-                <div
-                  className="h-full rounded-full bg-gradient-to-r from-emerald-500/80 to-teal-400/90"
-                  style={{ width: `${Math.min(100, (100 * d.count) / maxD)}%` }}
-                />
-              </div>
-            </div>
-          ))
-        )}
-      </div>
-    </div>
-  );
-}
-
-function GenreCard({
-  title,
-  sub,
-  genres,
-}: {
-  title: string;
-  sub: string;
-  genres: { genre: string; count: number }[];
-}) {
-  const maxG = Math.max(1, genres[0]?.count ?? 1);
-  return (
-    <div className="rounded-2xl border border-pitflix-card/50 bg-gradient-to-b from-pitflix-surface/60 to-pitflix-bg/40 p-6 shadow-lg shadow-black/20">
-      <h2 className="mb-1 text-lg font-semibold text-white">{title}</h2>
-      <p className="mb-5 text-xs text-pitflix-muted">{sub}</p>
-      <div className="space-y-4">
-        {genres.length === 0 ? (
-          <p className="text-sm text-pitflix-muted">Complete a few titles with genres to see this fill in.</p>
-        ) : (
-          genres.map((g) => (
-            <div key={g.genre}>
-              <div className="mb-1.5 flex justify-between text-xs">
-                <span className="font-medium text-white">{g.genre}</span>
-                <span className="text-pitflix-muted">{g.count} completed</span>
-              </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-pitflix-bg">
-                <div
-                  className="h-full rounded-full bg-gradient-to-r from-pitflix-primary to-violet-400"
-                  style={{ width: `${Math.min(100, (100 * g.count) / maxG)}%` }}
-                />
-              </div>
-            </div>
-          ))
-        )}
-      </div>
-    </div>
-  );
-}
-
-function RecentlyCompletedCard({
-  items,
-  navigate,
-  toPath,
-  emptyText,
-}: {
-  items: MediaCard[];
-  navigate: (path: string) => void;
-  toPath: (id: number | string) => string;
-  emptyText: string;
-}) {
-  return (
-    <div className="rounded-2xl border border-pitflix-card/50 bg-pitflix-surface/35 p-6">
-      <h2 className="mb-4 text-lg font-semibold text-white">Recently completed</h2>
-      {items.length === 0 ? (
-        <p className="text-sm text-pitflix-muted">{emptyText}</p>
-      ) : (
-        <HorizontalScrollRow hideHeader className="mb-0" contentClassName="gap-3 pb-2">
-          {items.map((item: MediaCard) => (
-            <div key={`${item.id}-stat`} className="w-24 shrink-0">
-              <button
-                type="button"
-                onClick={() => navigate(toPath(item.id))}
-                className="w-full text-left transition-transform hover:scale-[1.02]"
-              >
-                <MediaImage
-                  src={toPosterSrc(item.selectedPosterPath || item.posterLocalPath || item.posterRemoteUrl)}
-                  alt={item.title}
-                  className="aspect-[2/3] w-full rounded-lg bg-pitflix-bg ring-1 ring-white/5"
-                  fallbackText={item.title.slice(0, 8)}
-                />
-                <p className="mt-1 truncate text-[10px] font-medium text-white">{item.title}</p>
-              </button>
-            </div>
-          ))}
-        </HorizontalScrollRow>
-      )}
-    </div>
-  );
-}
-
-function StatCard({
-  accent,
-  value,
-  label,
-  sub,
-}: {
-  accent: string;
-  value: string;
-  label: string;
-  sub: string;
-}) {
-  return (
-    <div
-      className={cn(
-        "relative overflow-hidden rounded-2xl border border-pitflix-card/50 bg-pitflix-card/80 p-5 shadow-md shadow-black/20",
-      )}
-    >
-      <div className={cn("pointer-events-none absolute inset-0 bg-gradient-to-br opacity-90", accent)} />
-      <div className="relative">
-        <p className="text-2xl font-bold tracking-tight text-white">{value}</p>
-        <p className="mt-2 text-sm font-medium text-white/95">{label}</p>
-        <p className="mt-1 text-xs text-pitflix-muted">{sub}</p>
-      </div>
     </div>
   );
 }

@@ -5,7 +5,7 @@ export type StremioAddonPayload = {
   items: WsmTorrent[];
 };
 
-export type StremioAddonProvider = "torrentio" | "comet";
+export type StremioAddonProvider = "torrentio" | "comet" | "mediafusion" | "magnetio" | "meteor";
 
 export const getMovieStremioAddonStreams = (
   tmdbId: number,

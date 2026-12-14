@@ -19,22 +19,26 @@ class SectionHeader extends StatelessWidget {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(
-            title,
-            style: AppTextStyles.dmSans(
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              color: AppColors.activeTabText,
+          Flexible(
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppTextStyles.bebas(fontSize: 26, letterSpacing: 0.02),
             ),
           ),
           if (onSeeAll != null)
             GestureDetector(
+              behavior: HitTestBehavior.opaque,
               onTap: onSeeAll,
-              child: Text(
-                'See all',
-                style: AppTextStyles.dmSans(
-                  fontSize: 12,
-                  color: AppColors.textPrimary,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Text(
+                  'See all',
+                  style: AppTextStyles.dmSans(
+                    fontSize: 14,
+                    color: AppColors.brandText,
+                  ),
                 ),
               ),
             ),

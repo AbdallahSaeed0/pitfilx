@@ -1,5 +1,5 @@
 import { Link, useNavigate } from "react-router-dom";
-import { Check, ChevronRight, Info, Play, X } from "lucide-react";
+import { Check, ChevronRight, Play, X } from "lucide-react";
 import { POSTER_WIDTHS } from "../../../utils/posterSrc";
 import { cn } from "../../../utils/cn";
 import { Art } from "./Art";
@@ -69,7 +69,18 @@ export function BillboardLayout({
         <div className="absolute bottom-10 left-6 right-6 z-[1] flex max-w-[560px] flex-col gap-3.5 sm:left-12">
           <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-pitflix-light">Continue watching</p>
           <h2 className="line-clamp-2 text-4xl font-extrabold leading-none tracking-tight text-white sm:text-[56px]">
-            {historyShowName(featured, upNext)}
+            {detailPath ? (
+              <button
+                type="button"
+                title={`Open ${historyShowName(featured, upNext)}`}
+                className="text-left"
+                onClick={() => navigate(detailPath!)}
+              >
+                {historyShowName(featured, upNext)}
+              </button>
+            ) : (
+              historyShowName(featured, upNext)
+            )}
           </h2>
           <p className="text-[15px] text-white/75">{historyMetaLine(featured)}</p>
           <div className="mt-2 flex flex-wrap items-center gap-3">
@@ -87,16 +98,6 @@ export function BillboardLayout({
                 </>
               ) : null}
             </button>
-            {detailPath ? (
-              <button
-                type="button"
-                onClick={() => navigate(detailPath)}
-                className="flex h-12 items-center gap-2 rounded-xl border border-white/20 bg-white/[0.08] px-5 text-[15px] font-semibold text-white hover:bg-white/[0.14]"
-              >
-                <Info className="h-4 w-4" />
-                Details
-              </button>
-            ) : null}
             <button
               type="button"
               onClick={() => onManageContinue(featured.id)}

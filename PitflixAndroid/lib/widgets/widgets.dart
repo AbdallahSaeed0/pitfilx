@@ -18,3 +18,4 @@ export 'shimmer.dart';
 export 'star_rating.dart';
 export 'title_about_section.dart';
 export 'title_hero_header.dart';
+export 'up_next_hero.dart';

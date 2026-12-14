@@ -1,19 +1,21 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { ArrowDown, ArrowUp, ArrowUpDown, Download, FileDown, Play, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, Download, FileDown, HardDrive, Info, Magnet, Play, Users, X } from "lucide-react";
 import { getEpisodeEztvTorrents, getSeasonEztvTorrents } from "../api/eztv";
 import { getEpisodePsaTorrents, getMoviePsaTorrents, getSeasonPsaTorrents } from "../api/psa";
 import { getEpisodeTpbTorrents, getMovieTpbTorrents, getSeasonTpbTorrents } from "../api/tpb";
 import { downloadWsmTorrent, getEpisodeWsmTorrents, getMovieWsmTorrents, getSeasonWsmTorrents, saveTorrentFile, type WsmTorrent } from "../api/wsm";
 import { getMovieYtsTorrents } from "../api/yts";
-import { getEpisodeStremioAddonStreams, getMovieStremioAddonStreams } from "../api/stremioAddon";
+import { type StremioAddonProvider, getEpisodeStremioAddonStreams, getMovieStremioAddonStreams } from "../api/stremioAddon";
 import { Spinner } from "./ui/Spinner";
 import { usePlayback } from "../hooks/usePlayback";
 import { TorrentStreamProgress } from "./TorrentStreamProgress";
+import { DownloadFilterBar, EMPTY_FILTERS, matchesFilters, useDownloadFilters } from "./DownloadFilterBar";
 
 interface WsmDownloadModalProps {
   isOpen: boolean;
@@ -30,23 +32,30 @@ interface WsmDownloadModalProps {
   year?: number | null;
 }
 
-type ProviderTab = "stremio" | "comet" | "wsm" | "yts" | "tpb" | "psa" | "eztv";
+type ProviderTab = "stremio" | "comet" | "mediafusion" | "magnetio" | "meteor" | "wsm" | "yts" | "tpb" | "psa" | "eztv";
 type RowState = "idle" | "loading" | "ok" | "err";
 type RowAction = "magnet" | "torrent" | "stream";
-type SortColumn = "quality" | "size";
+type SortColumn = "best" | "quality" | "size" | "seeds";
 
-const MOVIE_PROVIDERS: ProviderTab[] = ["stremio", "comet", "wsm", "yts", "tpb", "psa"];
+const MOVIE_PROVIDERS: ProviderTab[] = ["stremio", "comet", "mediafusion", "magnetio", "meteor", "wsm", "yts", "tpb", "psa"];
 // EZTV has no movie catalog — TV only.
-const SERIES_PROVIDERS: ProviderTab[] = ["stremio", "comet", "wsm", "tpb", "psa", "eztv"];
+const SERIES_PROVIDERS: ProviderTab[] = ["stremio", "comet", "mediafusion", "magnetio", "meteor", "wsm", "tpb", "psa", "eztv"];
 const SEASON_PROVIDERS: ProviderTab[] = ["wsm", "tpb", "psa", "eztv"];
+
+function isBroadAddonProvider(provider: ProviderTab): provider is "comet" | "mediafusion" | "magnetio" | "meteor" {
+  return provider === "comet" || provider === "mediafusion" || provider === "magnetio" || provider === "meteor";
+}
 
 function torrentDefaultName(title: string): string {
   const name = title.replace(/[<>:"/\\|?*]/g, " ").replace(/\s+/g, " ").trim();
   return `${name || "download"}.torrent`;
 }
 
-function rowActionKey(provider: ProviderTab, idx: number, action: RowAction): string {
-  return `${provider}-${idx}-${action}`;
+/** Keyed by the torrent itself, not its row position — filtering/sorting moves rows around, and a
+ * position key would show one row's "Copied"/spinner state on whichever row slid into its place. */
+function rowActionKey(provider: ProviderTab, row: WsmTorrent, action: RowAction): string {
+  const id = row.infoHash?.trim() || row.magnetLink?.trim() || row.torrentFileUrl?.trim() || row.directUrl?.trim() || row.title;
+  return `${provider}-${id}-${row.fileIndex ?? ""}-${action}`;
 }
 
 function isSeedBadge(badge: string): boolean {
@@ -106,6 +115,27 @@ function getTier(score: number): {
   return { label: "Low Quality", color: "bg-red-500/10", textColor: "text-red-400", icon: "✗" };
 }
 
+/** Torrentio-style titles carry stats after the name ("Name\n👤 38 💾 2.64 GB ⚙️ EXT"). Split them out. */
+function parseRelease(row: WsmTorrent): { name: string; seeds: number | null; origin: string | null } {
+  const raw = row.title ?? "";
+  const cut = raw.search(/\n|👤|💾|⚙️/u);
+  const name = (cut > 0 ? raw.slice(0, cut) : raw).trim() || raw.trim();
+  let seeds: number | null = null;
+  const m = raw.match(/👤\s*(\d+)/u);
+  if (m) seeds = parseInt(m[1]!, 10);
+  else {
+    for (const b of row.badges) {
+      const bm = b.match(/(\d+)\s*seeds?/i);
+      if (bm) {
+        seeds = parseInt(bm[1]!, 10);
+        break;
+      }
+    }
+  }
+  const o = raw.match(/⚙️\s*([^\s👤💾]+)/u);
+  return { name, seeds, origin: o ? o[1]! : null };
+}
+
 function parseSizeGb(size: string): number {
   const match = size.match(/([\d.]+)\s*(GB|MB)/i);
   if (!match) return 0;
@@ -128,7 +158,7 @@ function normalizedWords(value: string): string[] {
     .filter(Boolean);
 }
 
-function isRelevantCometResult(
+function isRelevantBroadAddonResult(
   torrent: WsmTorrent,
   context: {
     mode: WsmDownloadModalProps["mode"];
@@ -170,9 +200,10 @@ function isRelevantCometResult(
   return true;
 }
 
-function filterCometResults(
+function filterBroadAddonResults(
   items: WsmTorrent[],
-  context: Parameters<typeof isRelevantCometResult>[1],
+  context: Parameters<typeof isRelevantBroadAddonResult>[1],
+  limitResults: boolean,
 ): WsmTorrent[] {
   const perQualityLimit: Record<string, number> = {
     "4K": 30,
@@ -182,9 +213,9 @@ function filterCometResults(
     Unknown: 10,
   };
   const qualityCounts = new Map<string, number>();
-
-  return items
-    .filter((item) => isRelevantCometResult(item, context))
+  const relevant = items.filter((item) => isRelevantBroadAddonResult(item, context));
+  if (!limitResults) return relevant;
+  return relevant
     .filter((item) => {
       const count = qualityCounts.get(item.quality) ?? 0;
       const limit = perQualityLimit[item.quality] ?? 15;
@@ -193,21 +224,6 @@ function filterCometResults(
       return true;
     })
     .slice(0, 110);
-}
-
-function qualityBadgeClass(quality: string): string {
-  switch (quality) {
-    case "4K":
-      return "bg-purple-500/20 text-purple-300 border-purple-500/30";
-    case "1080p":
-      return "bg-blue-500/20 text-blue-300 border-blue-500/30";
-    case "720p":
-      return "bg-green-500/20 text-green-300 border-green-500/30";
-    case "480p":
-      return "bg-gray-500/20 text-gray-300 border-gray-500/30";
-    default:
-      return "bg-gray-500/20 text-gray-300 border-gray-500/30";
-  }
 }
 
 function badgeClass(badge: string): string {
@@ -248,6 +264,12 @@ function providerLabel(tab: ProviderTab): string {
       return "Torrentio";
     case "comet":
       return "Comet";
+    case "mediafusion":
+      return "MediaFusion";
+    case "magnetio":
+      return "Magnetio";
+    case "meteor":
+      return "Meteor";
     case "wsm":
       return "WatchSoMuch";
     case "yts":
@@ -269,24 +291,50 @@ function normalizeSearchTitle(raw: string): string {
   return base;
 }
 
-function providerTabClass(tab: ProviderTab, active: boolean): string {
-  if (!active) return "text-pitflix-muted hover:text-white";
+function providerDot(tab: ProviderTab): string {
   switch (tab) {
     case "stremio":
-      return "border border-b-0 border-orange-500/30 bg-orange-500/10 text-orange-300";
+      return "bg-orange-400";
     case "comet":
-      return "border border-b-0 border-cyan-500/30 bg-cyan-500/10 text-cyan-300";
+      return "bg-cyan-400";
+    case "mediafusion":
+      return "bg-fuchsia-400";
+    case "magnetio":
+      return "bg-emerald-400";
+    case "meteor":
+      return "bg-sky-400";
     case "wsm":
-      return "border border-b-0 border-amber-500/30 bg-amber-500/10 text-amber-300";
+      return "bg-amber-400";
     case "yts":
-      return "border border-b-0 border-green-500/30 bg-green-500/10 text-green-300";
+      return "bg-green-400";
     case "tpb":
-      return "border border-b-0 border-sky-500/30 bg-sky-500/10 text-sky-300";
+      return "bg-sky-400";
     case "psa":
-      return "border border-b-0 border-violet-500/30 bg-violet-500/10 text-violet-300";
+      return "bg-violet-400";
     case "eztv":
-      return "border border-b-0 border-rose-500/30 bg-rose-500/10 text-rose-300";
+      return "bg-rose-400";
   }
+}
+
+function qualityTileClass(quality: string): string {
+  switch (quality) {
+    case "4K":
+      return "border-violet-400/30 bg-violet-500/[0.12] text-violet-200";
+    case "1080p":
+      return "border-sky-400/25 bg-sky-500/[0.1] text-sky-200";
+    case "720p":
+      return "border-emerald-400/25 bg-emerald-500/[0.08] text-emerald-200";
+    default:
+      return "border-white/10 bg-white/[0.04] text-zinc-300";
+  }
+}
+
+function tierDot(score: number): string {
+  if (score >= 10) return "bg-amber-400";
+  if (score >= 7) return "bg-emerald-400";
+  if (score >= 4) return "bg-sky-400";
+  if (score >= 1) return "bg-zinc-400";
+  return "bg-rose-400";
 }
 
 export function WsmDownloadModal({
@@ -308,7 +356,8 @@ export function WsmDownloadModal({
   const [sortColumn, setSortColumn] = useState<SortColumn | null>(null);
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [showInfo, setShowInfo] = useState(false);
-  const [showUnfilteredComet, setShowUnfilteredComet] = useState(false);
+  const [showUnfilteredAddon, setShowUnfilteredAddon] = useState(false);
+  const [filters, setFilters] = useDownloadFilters();
   const [streamPreparation, setStreamPreparation] = useState<{
     infoHash: string;
     label: string;
@@ -334,7 +383,7 @@ export function WsmDownloadModal({
   useEffect(() => {
     if (isOpen) {
       setProvider(mode === "season" ? "wsm" : "stremio");
-      setShowUnfilteredComet(false);
+      setShowUnfilteredAddon(false);
     }
   }, [isOpen, tmdbId, mode, season, episode]);
 
@@ -393,42 +442,27 @@ export function WsmDownloadModal({
     staleTime: 30 * 60 * 1000,
   });
 
-  const stremioQuery = useQuery({
-    queryKey: ["stremio-addon", "torrentio", mode, tmdbId, season, episode, imdbId],
-    queryFn: () => {
-      if (mode === "movie") return getMovieStremioAddonStreams(tmdbId, imdbId!, "torrentio");
-      return getEpisodeStremioAddonStreams(tmdbId, season ?? 0, episode ?? 0, imdbId!, "torrentio");
-    },
+  const addonOptions = (provider: StremioAddonProvider) => ({
+    queryKey: ["stremio-addon", provider, mode, tmdbId, season, episode, imdbId],
+    queryFn: () => mode === "movie"
+      ? getMovieStremioAddonStreams(tmdbId, imdbId!, provider)
+      : getEpisodeStremioAddonStreams(tmdbId, season ?? 0, episode ?? 0, imdbId!, provider),
     enabled: isOpen && hasStremioData,
     staleTime: 15 * 60 * 1000,
   });
+  const stremioQuery = useQuery(addonOptions("torrentio"));
+  const cometQuery = useQuery(addonOptions("comet"));
+  const mediaFusionQuery = useQuery(addonOptions("mediafusion"));
+  const magnetioQuery = useQuery(addonOptions("magnetio"));
+  const meteorQuery = useQuery(addonOptions("meteor"));
 
-  const cometQuery = useQuery({
-    queryKey: ["stremio-addon", "comet", mode, tmdbId, season, episode, imdbId],
-    queryFn: () => {
-      if (mode === "movie") return getMovieStremioAddonStreams(tmdbId, imdbId!, "comet");
-      return getEpisodeStremioAddonStreams(tmdbId, season ?? 0, episode ?? 0, imdbId!, "comet");
-    },
-    enabled: isOpen && hasStremioData,
-    staleTime: 15 * 60 * 1000,
-  });
-
-  const activeQuery =
-    activeProvider === "stremio"
-      ? stremioQuery
-      : activeProvider === "comet"
-        ? cometQuery
-      : activeProvider === "yts"
-      ? ytsQuery
-      : activeProvider === "tpb"
-        ? tpbQuery
-        : activeProvider === "psa"
-          ? psaQuery
-          : activeProvider === "eztv"
-            ? eztvQuery
-            : wsmQuery;
+  const activeQuery = {
+    stremio: stremioQuery, comet: cometQuery, mediafusion: mediaFusionQuery,
+    magnetio: magnetioQuery, meteor: meteorQuery, yts: ytsQuery, tpb: tpbQuery,
+    psa: psaQuery, eztv: eztvQuery, wsm: wsmQuery,
+  }[activeProvider];
   const hasRequiredData =
-    activeProvider === "stremio" || activeProvider === "comet"
+    activeProvider === "stremio" || isBroadAddonProvider(activeProvider)
       ? hasStremioData
       : activeProvider === "yts"
       ? hasYtsData
@@ -469,46 +503,71 @@ export function WsmDownloadModal({
       eztv: entry(eztvQuery, hasEztvData),
       stremio: entry(stremioQuery, hasStremioData),
       comet: entry(cometQuery, hasStremioData),
+      mediafusion: entry(mediaFusionQuery, hasStremioData),
+      magnetio: entry(magnetioQuery, hasStremioData),
+      meteor: entry(meteorQuery, hasStremioData),
     } as Record<ProviderTab, { available: boolean; loading: boolean; count: number; done: boolean }>;
   }, [
-    wsmQuery, ytsQuery, tpbQuery, psaQuery, eztvQuery, stremioQuery, cometQuery,
+    wsmQuery, ytsQuery, tpbQuery, psaQuery, eztvQuery, stremioQuery, cometQuery, mediaFusionQuery, magnetioQuery, meteorQuery,
     hasWsmData, hasYtsData, hasTpbData, hasPsaData, hasEztvData, hasStremioData,
   ]);
 
-  const cometItems = cometQuery.data?.items ?? [];
-  const relevantCometItems = useMemo(
+  const broadAddonItems = isBroadAddonProvider(activeProvider) ? activeQuery.data?.items ?? [] : [];
+  const relevantBroadAddonItems = useMemo(
     () =>
-      filterCometResults(cometItems, {
+      filterBroadAddonResults(broadAddonItems, {
         mode,
         title: searchTitle,
         year: validYear,
         season,
         episode,
-      }),
-    [cometQuery.data, mode, searchTitle, validYear, season, episode],
+      }, activeProvider !== "meteor"),
+    [broadAddonItems, mode, searchTitle, validYear, season, episode, activeProvider],
   );
-  const cometHiddenCount = Math.max(0, cometItems.length - relevantCometItems.length);
+  const broadAddonHiddenCount = Math.max(0, broadAddonItems.length - relevantBroadAddonItems.length);
+
+  /** The active tab's results before the user's filter chips. */
+  const baseItems = useMemo(
+    () =>
+      isBroadAddonProvider(activeProvider) && !showUnfilteredAddon
+        ? relevantBroadAddonItems
+        : activeQuery.data?.items ?? [],
+    [activeProvider, activeQuery.data, relevantBroadAddonItems, showUnfilteredAddon],
+  );
 
   const rows = useMemo(() => {
-    const items =
-      activeProvider === "comet" && !showUnfilteredComet
-        ? relevantCometItems
-        : activeQuery.data?.items ?? [];
-    if (!sortColumn) {
-      const sorted = [...items];
-      sorted.sort((a, b) => scoreEntry(b) - scoreEntry(a));
-      return sorted;
-    }
+    const items = baseItems.filter((t) => matchesFilters(t, filters));
     const sorted = [...items];
+    const col = sortColumn ?? "best";
+    const dir = sortColumn ? sortDir : "desc";
+    const value = (t: WsmTorrent) =>
+      col === "quality"
+        ? QUALITY_RANK[t.quality] ?? 0
+        : col === "size"
+          ? parseSizeGb(t.size)
+          : col === "seeds"
+            ? parseRelease(t).seeds ?? -1
+            : scoreEntry(t);
     sorted.sort((a, b) => {
-      const av = sortColumn === "quality" ? QUALITY_RANK[a.quality] ?? 0 : parseSizeGb(a.size);
-      const bv = sortColumn === "quality" ? QUALITY_RANK[b.quality] ?? 0 : parseSizeGb(b.size);
-      return sortDir === "asc" ? av - bv : bv - av;
+      if (activeProvider === "meteor" && col === "best") {
+        const seededHD = (row: WsmTorrent) =>
+          (row.quality === "1080p" || row.quality === "720p") && (parseRelease(row).seeds ?? 0) > 0;
+        const priority = Number(seededHD(b)) - Number(seededHD(a));
+        if (priority) return priority;
+      }
+      const d = dir === "asc" ? value(a) - value(b) : value(b) - value(a);
+      if (d !== 0 || col !== "best") return d;
+      return (parseRelease(b).seeds ?? -1) - (parseRelease(a).seeds ?? -1);
     });
     return sorted;
-  }, [activeProvider, activeQuery.data, relevantCometItems, showUnfilteredComet, sortColumn, sortDir]);
+  }, [baseItems, filters, sortColumn, sortDir, activeProvider]);
 
   const toggleSort = (column: SortColumn) => {
+    if (column === "best") {
+      setSortColumn(null);
+      setSortDir("desc");
+      return;
+    }
     if (sortColumn === column) {
       setSortDir((d) => (d === "asc" ? "desc" : "asc"));
     } else {
@@ -517,11 +576,11 @@ export function WsmDownloadModal({
     }
   };
 
-  const handleMagnet = async (row: WsmTorrent, idx: number) => {
+  const handleMagnet = async (row: WsmTorrent) => {
     if (!isTauri()) return;
     if (!row.magnetLink?.trim()) return;
 
-    const rowKey = rowActionKey(activeProvider, idx, "magnet");
+    const rowKey = rowActionKey(activeProvider, row, "magnet");
     setRowState((p) => ({ ...p, [rowKey]: "loading" }));
     setRowError((p) => {
       const next = { ...p };
@@ -578,11 +637,11 @@ export function WsmDownloadModal({
     }
   };
 
-  const handleTorrentFile = async (row: WsmTorrent, idx: number) => {
+  const handleTorrentFile = async (row: WsmTorrent) => {
     if (!isTauri()) return;
     if (!row.torrentFileUrl?.trim()) return;
 
-    const rowKey = rowActionKey(activeProvider, idx, "torrent");
+    const rowKey = rowActionKey(activeProvider, row, "torrent");
     setRowState((p) => ({ ...p, [rowKey]: "loading" }));
     setRowError((p) => {
       const next = { ...p };
@@ -615,11 +674,11 @@ export function WsmDownloadModal({
     }
   };
 
-  const handleStream = async (row: WsmTorrent, idx: number) => {
+  const handleStream = async (row: WsmTorrent) => {
     if (!isTauri()) return;
     if (!row.directUrl && !row.infoHash) return;
 
-    const rowKey = rowActionKey(activeProvider, idx, "stream");
+    const rowKey = rowActionKey(activeProvider, row, "stream");
     setRowState((previous) => ({ ...previous, [rowKey]: "loading" }));
     setRowError((previous) => {
       const next = { ...previous };
@@ -727,117 +786,229 @@ export function WsmDownloadModal({
 
   const handleProviderChange = (tab: ProviderTab) => {
     setProvider(tab);
+    setShowUnfilteredAddon(false);
     setSortColumn(null);
     setSortDir("desc");
   };
 
-  return (
+  // ── Source tabs: they overflow on narrow windows, so scroll with the wheel, arrows, and keep the active one in view.
+  // A callback ref (state), so the listeners attach whenever the strip mounts — it lives inside AnimatePresence.
+  const [tabsEl, setTabsEl] = useState<HTMLDivElement | null>(null);
+  const [tabsOverflow, setTabsOverflow] = useState({ left: false, right: false });
+  useEffect(() => {
+    const el = tabsEl;
+    if (!el) return;
+    const update = () => {
+      const max = el.scrollWidth - el.clientWidth;
+      setTabsOverflow((prev) => {
+        const next = { left: el.scrollLeft > 2, right: el.scrollLeft < max - 2 };
+        return prev.left === next.left && prev.right === next.right ? prev : next;
+      });
+    };
+    // A vertical mouse wheel scrolls the strip sideways (needs a non-passive listener to preventDefault).
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (!delta) return;
+      e.preventDefault();
+      el.scrollBy({ left: delta, behavior: "auto" });
+    };
+    update();
+    el.addEventListener("scroll", update, { passive: true });
+    el.addEventListener("wheel", onWheel, { passive: false });
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => {
+      el.removeEventListener("scroll", update);
+      el.removeEventListener("wheel", onWheel);
+      ro.disconnect();
+    };
+  }, [tabsEl, providerTabs.length]);
+  useEffect(() => {
+    const active = tabsEl?.querySelector<HTMLElement>("[data-active]");
+    active?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+  }, [activeProvider, tabsEl]);
+  const scrollTabs = (dir: 1 | -1) => {
+    const el = tabsEl;
+    if (el) el.scrollBy({ left: dir * Math.max(160, el.clientWidth * 0.6), behavior: "smooth" });
+  };
+
+  const sortOptions: { id: SortColumn; label: string }[] = [
+    { id: "best", label: "Best match" },
+    { id: "quality", label: "Quality" },
+    { id: "size", label: "Size" },
+    { id: "seeds", label: "Seeders" },
+  ];
+  const activeSort: SortColumn = sortColumn ?? "best";
+  const showResults =
+    hasRequiredData && !activeQueryLoading && !activeQuery.isError && rows.length > 0;
+  const rowsHaveSeeds = rows.some((r) => parseRelease(r).seeds !== null);
+
+  // Portal to <body>: rendered inside <main>, the dialog shares its stacking context and the sidebar covers its left edge.
+  return createPortal(
     <AnimatePresence>
       {isOpen ? (
         <motion.div
           role="presentation"
-          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4"
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           onClick={handleClose}
         >
           <motion.div
-            initial={{ opacity: 0, scale: 0.97 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.97 }}
-            transition={{ type: "tween", duration: 0.18 }}
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Download ${title}`}
+            initial={{ opacity: 0, y: 12, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 12, scale: 0.98 }}
+            transition={{ type: "tween", duration: 0.2, ease: "easeOut" }}
             onClick={(e) => e.stopPropagation()}
-            className={`flex max-h-[80vh] w-full flex-col overflow-hidden rounded-2xl border border-pitflix-card bg-pitflix-surface shadow-2xl ${
-              activeProvider === "tpb" ||
-              activeProvider === "psa" ||
-              activeProvider === "stremio" ||
-              activeProvider === "comet"
-                ? "max-w-[920px]"
-                : "max-w-[800px]"
-            }`}
+            className="flex max-h-[86vh] w-full max-w-[1000px] flex-col overflow-hidden rounded-3xl border border-white/[0.08] bg-[#0f0f12] shadow-[0_30px_90px_rgba(0,0,0,0.7)]"
           >
-            <div className="flex items-center justify-between border-b border-pitflix-card px-4 py-3">
-              <h2 className="flex min-w-0 items-center gap-2 truncate text-sm font-semibold text-white">
-                <Download className="h-4 w-4 shrink-0" />
-                <span className="truncate">
-                  Download — {title}
-                  {mode !== "movie" && episodeLabel ? ` ${episodeLabel}` : ""}
-                </span>
-              </h2>
-              <div className="flex shrink-0 items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowInfo((prev) => !prev)}
-                  className="flex h-6 w-6 items-center justify-center rounded-full border border-gray-600 text-sm text-gray-400 transition-colors hover:text-white"
-                  title="How quality scores work"
-                >
-                  i
-                </button>
-                <button type="button" onClick={handleClose} className="text-pitflix-muted hover:text-white" aria-label="Close">
-                  <X className="h-4 w-4" />
-                </button>
+            {/* ── Header ───────────────────────────────────────────── */}
+            <div className="flex shrink-0 items-center gap-4 px-6 pb-4 pt-5">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-pitflix-primary/15 text-violet-300 ring-1 ring-pitflix-primary/30">
+                <Download className="h-5 w-5" />
               </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-pitflix-subtle">
+                  {mode === "season" ? "Download season" : mode === "episode" ? "Download episode" : "Download"}
+                </p>
+                <h2 className="truncate text-lg font-bold leading-tight text-white">
+                  {title}
+                  {mode !== "movie" && episodeLabel ? (
+                    <span className="ml-2 font-semibold text-pitflix-muted">{episodeLabel}</span>
+                  ) : null}
+                  {mode === "movie" && validYear ? (
+                    <span className="ml-2 font-semibold text-pitflix-muted">{validYear}</span>
+                  ) : null}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowInfo((prev) => !prev)}
+                aria-pressed={showInfo}
+                className={`flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
+                  showInfo
+                    ? "border-pitflix-primary/50 bg-pitflix-primary/15 text-white"
+                    : "border-white/10 text-pitflix-muted hover:border-white/20 hover:text-white"
+                }`}
+              >
+                <Info className="h-3.5 w-3.5" />
+                Scores
+              </button>
+              <button
+                type="button"
+                onClick={handleClose}
+                className="flex h-9 w-9 items-center justify-center rounded-xl text-pitflix-muted transition-colors hover:bg-white/[0.06] hover:text-white"
+                aria-label="Close"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
 
-            <div className="flex gap-1 border-b border-pitflix-card px-4 pt-2">
-              {providerTabs.map((tab) => {
-                const status = providerStatus[tab];
-                return (
+            {/* ── Sources ──────────────────────────────────────────── */}
+            {/* shrink-0: an overflow-x-auto flex child has min-height 0, so without it the tall filter
+                bar squeezes this strip to just its scrollbar once results load. */}
+            <div className="relative shrink-0 px-6 pb-3">
+              <div
+                ref={setTabsEl}
+                role="tablist"
+                aria-label="Sources"
+                className="flex gap-1 overflow-x-auto scroll-smooth rounded-2xl bg-white/[0.03] p-1 ring-1 ring-white/[0.06] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              >
+                {providerTabs.map((tab) => {
+                  const status = providerStatus[tab];
+                  const active = activeProvider === tab;
+                  const empty = status?.done && status.count === 0;
+                  return (
+                    <button
+                      key={tab}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      data-active={active || undefined}
+                      onClick={() => handleProviderChange(tab)}
+                      className={`flex shrink-0 items-center gap-2 rounded-xl px-3.5 py-2 text-[13px] font-semibold transition-colors ${
+                        active
+                          ? "bg-white/[0.09] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+                          : empty
+                            ? "text-white/30 hover:text-white/60"
+                            : "text-pitflix-muted hover:bg-white/[0.04] hover:text-white"
+                      }`}
+                    >
+                      <span className={`h-2 w-2 rounded-full ${providerDot(tab)} ${active ? "" : "opacity-60"}`} />
+                      {providerLabel(tab)}
+                      {status?.loading ? (
+                        <Spinner className="h-3 w-3 opacity-70" />
+                      ) : status?.done ? (
+                        <span
+                          className={`min-w-[1.25rem] rounded-full px-1.5 text-center text-[11px] leading-5 tabular-nums ${
+                            active ? "bg-pitflix-primary text-white" : "bg-white/[0.07] text-white/60"
+                          }`}
+                        >
+                          {status.count}
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+              {tabsOverflow.left ? (
+                <div className="pointer-events-none absolute inset-y-0 left-6 mb-3 flex items-center rounded-l-2xl bg-gradient-to-r from-[#0f0f12] via-[#0f0f12]/90 to-transparent pl-1 pr-8">
                   <button
-                    key={tab}
                     type="button"
-                    onClick={() => handleProviderChange(tab)}
-                    className={`flex items-center gap-1.5 rounded-t-lg px-3 py-2 text-xs font-semibold transition ${providerTabClass(tab, activeProvider === tab)}`}
+                    onClick={() => scrollTabs(-1)}
+                    aria-label="Scroll sources left"
+                    className="pointer-events-auto flex h-8 w-8 items-center justify-center rounded-lg bg-white/[0.08] text-white shadow hover:bg-white/[0.15]"
                   >
-                    {providerLabel(tab)}
-                    {status?.loading ? (
-                      <Spinner className="h-3 w-3 opacity-70" />
-                    ) : status?.done && status.count > 0 ? (
-                      <span className="rounded-full bg-white/20 px-1.5 text-[10px] leading-4 tabular-nums">
-                        {status.count}
-                      </span>
-                    ) : null}
+                    <ChevronLeft className="h-4 w-4" />
                   </button>
-                );
-              })}
+                </div>
+              ) : null}
+              {tabsOverflow.right ? (
+                <div className="pointer-events-none absolute inset-y-0 right-6 mb-3 flex items-center justify-end rounded-r-2xl bg-gradient-to-l from-[#0f0f12] via-[#0f0f12]/90 to-transparent pl-8 pr-1">
+                  <button
+                    type="button"
+                    onClick={() => scrollTabs(1)}
+                    aria-label="Scroll sources right"
+                    className="pointer-events-auto flex h-8 w-8 items-center justify-center rounded-lg bg-white/[0.08] text-white shadow hover:bg-white/[0.15]"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </div>
+              ) : null}
             </div>
 
             {showInfo && (
-              <div className="mx-4 mb-3 space-y-2 rounded-lg border border-gray-700 bg-gray-800 p-3 text-sm text-gray-300">
-                <p className="mb-2 font-medium text-white">How quality scores work</p>
-                <p>Each torrent is scored based on codec, source, resolution, audio, and ripper reputation. Higher is better.</p>
-                <div className="mt-2 grid grid-cols-2 gap-x-6 gap-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="font-medium text-yellow-400">✦ Excellent</span>
-                    <span className="text-gray-500">score 10+</span>
-                  </div>
-                  <div className="text-gray-400">4K · Remux · Dolby · trusted ripper</div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-medium text-green-400">✦ Recommended</span>
-                    <span className="text-gray-500">score 7–9</span>
-                  </div>
-                  <div className="text-gray-400">HEVC · 10bit · WEBRip/WEB-DL · PSA/UTR/NeoNoir</div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-medium text-gray-300">· Good</span>
-                    <span className="text-gray-500">score 4–6</span>
-                  </div>
-                  <div className="text-gray-400">1080p x264 or 720p HEVC without trusted ripper</div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-medium text-gray-500">· Average</span>
-                    <span className="text-gray-500">score 1–3</span>
-                  </div>
-                  <div className="text-gray-400">YIFY/YTS standard encodes</div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-medium text-red-400">✗ Low Quality</span>
-                    <span className="text-gray-500">score ≤ 0</span>
-                  </div>
-                  <div className="text-gray-400">CAM · Screener · Telesync</div>
+              <div className="mx-6 mb-3 shrink-0 rounded-2xl border border-white/[0.08] bg-white/[0.03] p-4 text-sm text-pitflix-muted">
+                <p className="mb-3 text-sm text-white">
+                  Every release is scored on codec, source, resolution, audio and who encoded it. Higher is better.
+                </p>
+                <div className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
+                  {[
+                    ["Excellent", "10+", "4K · Remux · Dolby · trusted encoder", "bg-amber-400"],
+                    ["Recommended", "7–9", "HEVC · 10-bit · WEB-DL/WEBRip · PSA, UTR, NeoNoir", "bg-emerald-400"],
+                    ["Good", "4–6", "1080p x264, or 720p HEVC", "bg-sky-400"],
+                    ["Average", "1–3", "Standard YIFY/YTS encodes", "bg-zinc-400"],
+                    ["Low quality", "≤ 0", "CAM · Screener · Telesync", "bg-rose-400"],
+                  ].map(([label, range, desc, dot]) => (
+                    <div key={label} className="flex items-start gap-2.5">
+                      <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${dot}`} />
+                      <p className="text-xs leading-relaxed">
+                        <span className="font-semibold text-white">{label}</span>
+                        <span className="text-pitflix-subtle"> · {range}</span>
+                        <br />
+                        {desc}
+                      </p>
+                    </div>
+                  ))}
                 </div>
-                <p className="mt-2 text-xs text-gray-500">
-                  Scoring signals: HEVC +3 · 10bit +2 · WEB-DL +2 · WEBRip +1 · Remux +4 ·
-                  4K +3 · 1080p +2 · 720p +1 · Dolby/surround +1 · HDR +1 · trusted ripper +2 ·
-                  x264 only −1 · CAM/Screener −3
+                <p className="mt-3 text-[11px] text-pitflix-subtle">
+                  HEVC +3 · 10-bit +2 · WEB-DL +2 · WEBRip +1 · Remux +4 · 4K +3 · 1080p +2 · 720p +1 · surround +1 · HDR +1 ·
+                  trusted encoder +2 · x264 only −1 · CAM/Screener −3
                 </p>
               </div>
             )}
@@ -851,10 +1022,60 @@ export function WsmDownloadModal({
               />
             ) : null}
 
-            <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-4">
+            {hasRequiredData && !activeQueryLoading && !activeQuery.isError && baseItems.length > 0 ? (
+              <DownloadFilterBar items={baseItems} filters={filters} onChange={setFilters} shownCount={rows.length} />
+            ) : null}
+
+            {showResults ? (
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] px-6 py-2.5">
+                <div role="group" aria-label="Sort" className="flex items-center gap-1">
+                  <span className="mr-1 text-[11px] font-semibold uppercase tracking-wider text-pitflix-subtle">Sort</span>
+                  {sortOptions
+                    .filter((o) => o.id !== "seeds" || rowsHaveSeeds)
+                    .map((o) => {
+                      const on = activeSort === o.id;
+                      return (
+                        <button
+                          key={o.id}
+                          type="button"
+                          aria-pressed={on}
+                          onClick={() => toggleSort(o.id)}
+                          className={`flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold transition-colors ${
+                            on ? "bg-white/[0.09] text-white" : "text-pitflix-muted hover:text-white"
+                          }`}
+                        >
+                          {o.label}
+                          {on && o.id !== "best" ? (
+                            sortDir === "asc" ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />
+                          ) : null}
+                        </button>
+                      );
+                    })}
+                </div>
+                {isBroadAddonProvider(activeProvider) && broadAddonHiddenCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowUnfilteredAddon((value) => !value)}
+                    className="text-[11px] text-pitflix-subtle hover:text-white"
+                    title={
+                      showUnfilteredAddon
+                        ? undefined
+                        : "Likely trailers, clips, archive matches, tiny files, excess duplicates or wrong-year releases"
+                    }
+                  >
+                    {showUnfilteredAddon
+                      ? `Showing all ${broadAddonItems.length} · `
+                      : `${broadAddonHiddenCount} junk results hidden · `}
+                    <span className="font-semibold text-cyan-300">{showUnfilteredAddon ? "Use safe filter" : "Show all"}</span>
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+
+            <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-6 pb-6 pt-1">
               {!hasRequiredData ? (
-                <p className="py-12 text-center text-sm text-pitflix-muted">
-                  {activeProvider === "stremio" || activeProvider === "comet"
+                <p className="py-14 text-center text-sm text-pitflix-muted">
+                  {activeProvider === "stremio" || isBroadAddonProvider(activeProvider)
                     ? "Missing IMDb ID for this title — can't search the configured Stremio addon."
                     : activeProvider === "yts"
                     ? "Missing title or release year — can't search YTS."
@@ -871,245 +1092,211 @@ export function WsmDownloadModal({
                         : "Missing IMDb ID for this series — can't search WatchSoMuch."}
                 </p>
               ) : activeQueryLoading ? (
-                <div className="flex flex-1 flex-col items-center justify-center gap-3 py-16">
-                  <Spinner />
-                  <p className="text-sm text-pitflix-muted">Searching {providerLabel(activeProvider)}...</p>
+                <div className="space-y-2 pt-2" aria-label={`Searching ${providerLabel(activeProvider)}`}>
+                  {[0, 1, 2, 3, 4].map((i) => (
+                    <div key={i} className="flex items-center gap-4 rounded-2xl border border-white/[0.05] bg-white/[0.02] p-4">
+                      <div className="h-12 w-16 animate-pulse rounded-xl bg-white/[0.05]" />
+                      <div className="flex-1 space-y-2">
+                        <div className="h-3.5 w-3/4 animate-pulse rounded bg-white/[0.06]" />
+                        <div className="h-3 w-1/3 animate-pulse rounded bg-white/[0.04]" />
+                      </div>
+                      <div className="h-10 w-28 animate-pulse rounded-xl bg-white/[0.05]" />
+                    </div>
+                  ))}
+                  <p className="pt-2 text-center text-xs text-pitflix-subtle">Searching {providerLabel(activeProvider)}…</p>
                 </div>
               ) : activeQuery.isError ? (
-                <div className="flex flex-col items-center gap-3 py-12 text-center">
-                  <p className="text-sm text-red-400">Could not search {providerLabel(activeProvider)}.</p>
+                <div className="flex flex-col items-center gap-3 py-14 text-center">
+                  <p className="text-sm text-rose-300">Could not search {providerLabel(activeProvider)}.</p>
                   <button
                     type="button"
                     onClick={() => void activeQuery.refetch()}
-                    className="rounded-xl border border-white/10 px-3.5 py-1.5 text-[11px] text-white hover:border-pitflix-primary/50"
+                    className="h-9 rounded-xl border border-white/10 px-4 text-xs font-semibold text-white hover:border-white/25"
                   >
                     Retry
                   </button>
                 </div>
-              ) : rows.length === 0 ? (
-                <div className="flex flex-col items-center gap-3 py-12 text-center">
+              ) : rows.length === 0 && baseItems.length > 0 ? (
+                <div className="flex flex-col items-center gap-3 py-14 text-center">
                   <p className="text-sm text-pitflix-muted">
+                    None of the {baseItems.length} {providerLabel(activeProvider)} results match your filters.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setFilters(EMPTY_FILTERS)}
+                    className="h-9 rounded-xl border border-white/10 px-4 text-xs font-semibold text-white hover:border-white/25"
+                  >
+                    Clear filters
+                  </button>
+                </div>
+              ) : rows.length === 0 ? (
+                <div className="flex flex-col items-center gap-3 py-14 text-center">
+                  <p className="max-w-md text-sm text-pitflix-muted">
                     {activeProvider === "psa"
                       ? "No PSA releases found for this title. PSA may not have encoded it — try WatchSoMuch or Pirate Bay for other groups."
-                      : activeProvider === "comet" && cometHiddenCount > 0
-                        ? `Comet returned ${cometHiddenCount} results, but none passed the title, year, size, and video-release filters.`
+                      : isBroadAddonProvider(activeProvider) && broadAddonHiddenCount > 0
+                        ? `${providerLabel(activeProvider)} returned ${broadAddonHiddenCount} results, but none passed the title, year, size, and video-release filters.`
                         : `No torrents found on ${providerLabel(activeProvider)} for this title.`}
                   </p>
-                  {activeProvider === "comet" && cometHiddenCount > 0 ? (
+                  {isBroadAddonProvider(activeProvider) && broadAddonHiddenCount > 0 ? (
                     <button
                       type="button"
-                      onClick={() => setShowUnfilteredComet(true)}
-                      className="rounded-xl border border-white/10 px-3.5 py-1.5 text-[11px] text-white hover:border-cyan-400/50"
+                      onClick={() => setShowUnfilteredAddon(true)}
+                      className="h-9 rounded-xl border border-white/10 px-4 text-xs font-semibold text-white hover:border-cyan-400/50"
                     >
                       Show unfiltered results
                     </button>
                   ) : null}
                 </div>
               ) : (
-                <>
-                  {activeProvider === "comet" && cometHiddenCount > 0 ? (
-                    <div className="mb-2 flex items-center justify-between gap-3 rounded-lg border border-cyan-500/15 bg-cyan-500/5 px-3 py-2 text-[10px] text-cyan-100/70">
-                      <span>
-                        {showUnfilteredComet
-                          ? `Showing all ${cometItems.length} Comet results.`
-                          : `Filtered ${cometHiddenCount} likely trailers, clips, archive matches, tiny files, excess duplicates, or wrong-year releases.`}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setShowUnfilteredComet((value) => !value)}
-                        className="shrink-0 font-semibold text-cyan-300 hover:text-cyan-200"
-                      >
-                        {showUnfilteredComet ? "Use safe filter" : "Show all"}
-                      </button>
-                    </div>
-                  ) : null}
-                  <table className="w-full table-fixed border-collapse text-left text-xs">
-                  <thead>
-                    <tr className="text-[10px] uppercase tracking-wide text-pitflix-subtle">
-                      <th className={`px-2 py-2 font-medium ${activeProvider === "tpb" ? "w-[88px]" : "w-[100px]"}`}>Score</th>
-                      <th className={`px-2 py-2 font-medium ${activeProvider === "tpb" ? "w-[68px]" : "w-[64px]"}`}>
-                        <button
-                          type="button"
-                          onClick={() => toggleSort("quality")}
-                          className="flex items-center gap-1 uppercase tracking-wide text-pitflix-subtle hover:text-white"
-                        >
-                          Quality
-                          {sortColumn === "quality" ? (
-                            sortDir === "asc" ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />
-                          ) : (
-                            <ArrowUpDown className="h-3 w-3 opacity-50" />
-                          )}
-                        </button>
-                      </th>
-                      {activeProvider !== "tpb" ? (
-                        <>
-                          <th className="w-[118px] px-2 py-2 font-medium">Badges</th>
-                          <th className="px-2 py-2 font-medium">Title</th>
-                          <th className="w-[52px] px-2 py-2 font-medium">Format</th>
-                        </>
-                      ) : (
-                        <th className="px-2 py-2 font-medium">Title</th>
-                      )}
-                      <th className={`px-2 py-2 text-right font-medium ${activeProvider === "tpb" ? "w-[76px]" : "w-[72px]"}`}>
-                        <button
-                          type="button"
-                          onClick={() => toggleSort("size")}
-                          className="ml-auto flex items-center gap-1 uppercase tracking-wide text-pitflix-subtle hover:text-white"
-                        >
-                          Size
-                          {sortColumn === "size" ? (
-                            sortDir === "asc" ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />
-                          ) : (
-                            <ArrowUpDown className="h-3 w-3 opacity-50" />
-                          )}
-                        </button>
-                      </th>
-                      <th className={`px-2 py-2 text-right font-medium ${activeProvider === "tpb" ? "w-[76px]" : "w-[80px]"}`}>
-                        Action
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rows.map((row, idx) => {
-                      const magnetKey = rowActionKey(activeProvider, idx, "magnet");
-                      const torrentKey = rowActionKey(activeProvider, idx, "torrent");
-                      const streamKey = rowActionKey(activeProvider, idx, "stream");
-                      const magnetState = rowState[magnetKey] ?? "idle";
-                      const torrentState = rowState[torrentKey] ?? "idle";
-                      const streamState = rowState[streamKey] ?? "idle";
-                      const score = scoreEntry(row);
-                      const tier = getTier(score);
-                      const codecBadges = row.badges.filter((b) => !isSeedBadge(b));
-                      const seedBadge = row.badges.find(isSeedBadge);
-                      const hasTorrentFile = !!row.torrentFileUrl?.trim();
-                      const hasMagnet = !!row.magnetLink?.trim();
-                      const canStream = !!row.directUrl?.trim() || !!row.infoHash?.trim();
-                      const rowErr = rowError[streamKey] ?? rowError[magnetKey] ?? rowError[torrentKey];
+                <ul className="space-y-2 pt-1">
+                  {rows.map((row, idx) => {
+                    const magnetKey = rowActionKey(activeProvider, row, "magnet");
+                    const torrentKey = rowActionKey(activeProvider, row, "torrent");
+                    const streamKey = rowActionKey(activeProvider, row, "stream");
+                    const magnetState = rowState[magnetKey] ?? "idle";
+                    const torrentState = rowState[torrentKey] ?? "idle";
+                    const streamState = rowState[streamKey] ?? "idle";
+                    const score = scoreEntry(row);
+                    const tier = getTier(score);
+                    const release = parseRelease(row);
+                    const tags = row.badges.filter((b) => !isSeedBadge(b));
+                    const hasTorrentFile = !!row.torrentFileUrl?.trim();
+                    const hasMagnet = !!row.magnetLink?.trim();
+                    const canStream = !!row.directUrl?.trim() || !!row.infoHash?.trim();
+                    const rowErr = rowError[streamKey] ?? rowError[magnetKey] ?? rowError[torrentKey];
+                    const topPick = idx === 0 && activeSort === "best" && score >= 7;
 
-                      return (
-                        <tr key={`${activeProvider}-${idx}-${row.title}`} className="border-t border-pitflix-card/60">
-                          <td className="px-2 py-2 align-top">
-                            <div
-                              className={`inline-flex max-w-full items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${tier.color} ${tier.textColor} ${
-                                activeProvider === "tpb" ? "whitespace-nowrap" : "flex-wrap"
-                              }`}
-                              title={`${tier.label} (${score})`}
+                    return (
+                      <li
+                        key={`${magnetKey}-${idx}`}
+                        className={`group flex flex-wrap items-center gap-x-4 gap-y-3 rounded-2xl border p-3.5 transition-colors sm:flex-nowrap ${
+                          topPick
+                            ? "border-amber-400/30 bg-[linear-gradient(100deg,rgba(251,191,36,0.07),rgba(255,255,255,0.02)_45%)]"
+                            : "border-white/[0.06] bg-white/[0.02] hover:border-white/[0.12] hover:bg-white/[0.035]"
+                        }`}
+                      >
+                        {/* Quality + score */}
+                        <div
+                          className={`flex w-[84px] shrink-0 flex-col items-center justify-center gap-1 rounded-xl border py-2 ${qualityTileClass(row.quality)}`}
+                          title={`${tier.label} · score ${score}`}
+                        >
+                          <span className="text-[15px] font-extrabold leading-none tracking-tight">{row.quality}</span>
+                          <span className="flex items-center gap-1 text-[10px] font-semibold text-white/70">
+                            <span className={`h-1.5 w-1.5 rounded-full ${tierDot(score)}`} />
+                            {tier.label}
+                          </span>
+                        </div>
+
+                        {/* Release */}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-start gap-2">
+                            {topPick ? (
+                              <span className="mt-px shrink-0 rounded-md bg-amber-400 px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-amber-950">
+                                Top pick
+                              </span>
+                            ) : null}
+                            <p
+                              className="line-clamp-2 text-[13px] font-semibold leading-snug text-white [overflow-wrap:anywhere]"
+                              title={release.name}
                             >
-                              <span>{tier.icon}</span>
-                              {activeProvider === "tpb" ? (
-                                <span>{score}</span>
-                              ) : (
-                                <>
-                                  <span>{tier.label}</span>
-                                  <span className="text-gray-500">({score})</span>
-                                </>
-                              )}
-                            </div>
-                          </td>
-                          <td className="px-2 py-2 align-top">
-                            <span
-                              className={`inline-block rounded-full border px-2 py-0.5 text-[10px] font-semibold ${qualityBadgeClass(row.quality)}`}
-                            >
-                              {row.quality}
-                            </span>
-                          </td>
-                          {activeProvider !== "tpb" ? (
-                            <>
-                              <td className="px-2 py-2 align-top">
-                                <div className="flex flex-wrap gap-1">
-                                  {row.badges.map((b) => (
-                                    <span key={b} className={`rounded px-1.5 py-0.5 text-[9px] font-medium ${badgeClass(b)}`}>
-                                      {b}
-                                    </span>
-                                  ))}
-                                </div>
-                              </td>
-                              <td className="min-w-0 px-2 py-2 align-top">
-                                <p className="break-all text-white">{row.title}</p>
-                              </td>
-                              <td className="px-2 py-2 align-top text-pitflix-subtle">{row.format}</td>
-                            </>
-                          ) : (
-                            <td className="px-2 py-2 align-top">
-                              <p className="line-clamp-2 break-words text-[11px] leading-snug text-white" title={row.title}>
-                                {row.title}
-                              </p>
-                              <div className="mt-1 flex flex-wrap gap-1">
-                                {codecBadges.slice(0, 3).map((b) => (
-                                  <span key={b} className={`rounded px-1 py-0.5 text-[8px] font-medium ${badgeClass(b)}`}>
+                              {release.name}
+                            </p>
+                          </div>
+                          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-pitflix-muted">
+                            {row.size ? (
+                              <span className="flex items-center gap-1 font-semibold text-white/85">
+                                <HardDrive className="h-3.5 w-3.5 text-pitflix-subtle" />
+                                {row.size}
+                              </span>
+                            ) : null}
+                            {release.seeds !== null ? (
+                              <span
+                                className={`flex items-center gap-1 font-semibold ${
+                                  release.seeds >= 20 ? "text-emerald-300" : release.seeds > 0 ? "text-amber-300" : "text-rose-300"
+                                }`}
+                                title="Seeders"
+                              >
+                                <Users className="h-3.5 w-3.5" />
+                                {release.seeds}
+                              </span>
+                            ) : null}
+                            {row.format ? <span className="uppercase">{row.format}</span> : null}
+                            {release.origin ? <span className="text-pitflix-subtle">via {release.origin}</span> : null}
+                            {tags.length > 0 ? (
+                              <span className="flex flex-wrap gap-1">
+                                {tags.map((b) => (
+                                  <span key={b} className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${badgeClass(b)}`}>
                                     {b}
                                   </span>
                                 ))}
-                                {seedBadge ? (
-                                  <span className="rounded px-1 py-0.5 text-[8px] font-medium text-pitflix-subtle">{seedBadge}</span>
-                                ) : null}
-                              </div>
-                            </td>
-                          )}
-                          <td className="px-2 py-2 text-right align-top text-pitflix-muted whitespace-nowrap">
-                            {row.size || "—"}
-                          </td>
-                          <td className="px-2 py-2 align-top">
-                            <div className="flex justify-end gap-1">
-                              <button
-                                type="button"
-                                disabled={!canStream || streamState === "loading"}
-                                onClick={() => void handleStream(row, idx)}
-                                title={row.directUrl ? "Play direct stream" : "Stream torrent in Pitflix"}
-                                className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-40"
-                              >
-                                {streamState === "loading" ? (
-                                  <Spinner className="h-3 w-3" />
-                                ) : streamState === "ok" ? (
-                                  "✓"
-                                ) : (
-                                  <Play className="h-3.5 w-3.5 fill-current" />
-                                )}
-                              </button>
-                              <button
-                                type="button"
-                                disabled={!hasMagnet || magnetState === "loading"}
-                                onClick={() => void handleMagnet(row, idx)}
-                                title={hasMagnet ? "Open magnet link" : "Direct stream playback is not enabled yet"}
-                                className="flex h-7 w-7 items-center justify-center rounded-lg bg-pitflix-primary text-white disabled:opacity-50"
-                              >
-                                {magnetState === "loading" ? (
-                                  <Spinner className="h-3 w-3" />
-                                ) : magnetState === "ok" ? (
-                                  "✓"
-                                ) : (
-                                  <Download className="h-3.5 w-3.5" />
-                                )}
-                              </button>
-                              <button
-                                type="button"
-                                disabled={!hasTorrentFile || torrentState === "loading"}
-                                onClick={() => void handleTorrentFile(row, idx)}
-                                title={hasTorrentFile ? "Save .torrent file" : "No torrent file available"}
-                                className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/15 bg-white/5 text-white hover:bg-white/10 disabled:opacity-40"
-                              >
-                                {torrentState === "loading" ? (
-                                  <Spinner className="h-3 w-3" />
-                                ) : torrentState === "ok" ? (
-                                  "✓"
-                                ) : (
-                                  <FileDown className="h-3.5 w-3.5" />
-                                )}
-                              </button>
-                            </div>
-                            {rowErr ? <p className="mt-1 max-w-[72px] text-right text-[9px] leading-tight text-red-400">{rowErr}</p> : null}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                  </table>
-                </>
+                              </span>
+                            ) : null}
+                          </div>
+                          {rowErr ? <p className="mt-1.5 text-[11px] text-rose-300">{rowErr}</p> : null}
+                        </div>
+
+                        {/* Actions */}
+                        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={!canStream || streamState === "loading"}
+                            onClick={() => void handleStream(row)}
+                            title={row.directUrl ? "Play direct stream" : "Stream torrent in Pitflix"}
+                            className="flex h-10 items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 text-[13px] font-bold text-emerald-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-35"
+                          >
+                            {streamState === "loading" ? (
+                              <Spinner className="h-3.5 w-3.5" />
+                            ) : streamState === "ok" ? (
+                              <Check className="h-4 w-4" />
+                            ) : (
+                              <Play className="h-3.5 w-3.5 fill-current" />
+                            )}
+                            Stream
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!hasMagnet || magnetState === "loading"}
+                            onClick={() => void handleMagnet(row)}
+                            title={hasMagnet ? "Download with your torrent app (magnet)" : "No magnet link"}
+                            aria-label="Download with magnet link"
+                            className="flex h-10 w-10 items-center justify-center rounded-xl bg-pitflix-primary text-white transition-colors hover:bg-pitflix-light disabled:cursor-not-allowed disabled:opacity-35"
+                          >
+                            {magnetState === "loading" ? (
+                              <Spinner className="h-3.5 w-3.5" />
+                            ) : magnetState === "ok" ? (
+                              <Check className="h-4 w-4" />
+                            ) : (
+                              <Magnet className="h-4 w-4" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!hasTorrentFile || torrentState === "loading"}
+                            onClick={() => void handleTorrentFile(row)}
+                            title={hasTorrentFile ? "Save .torrent file" : "No .torrent file available"}
+                            aria-label="Save torrent file"
+                            className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-white transition-colors hover:bg-white/[0.09] disabled:cursor-not-allowed disabled:opacity-30"
+                          >
+                            {torrentState === "loading" ? (
+                              <Spinner className="h-3.5 w-3.5" />
+                            ) : torrentState === "ok" ? (
+                              <Check className="h-4 w-4" />
+                            ) : (
+                              <FileDown className="h-4 w-4" />
+                            )}
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
               )}
             </div>
           </motion.div>
         </motion.div>
       ) : null}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body,
   );
 }

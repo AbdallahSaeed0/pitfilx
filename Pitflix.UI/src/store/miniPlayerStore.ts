@@ -92,7 +92,8 @@ type MiniPlayerState = {
   enter: (state: PlaybackLaunchState) => void;
   /** Episode switch / canonical sync while mini — replaces what the player renders without routing. */
   setLaunchState: (state: PlaybackLaunchState | null) => void;
-  /** Back to the full player (caller navigates to /player with MINI_RESTORE_STATE). */
+  /** Back to the full player. Called by PersistentPlayerHost once the route IS /player — callers
+   * just navigate there with MINI_RESTORE_STATE (calling this first unmounts the player). */
   expand: () => void;
   /** Close the mini player — PersistentPlayerHost unmounts the player, which tears mpv down. */
   close: () => void;

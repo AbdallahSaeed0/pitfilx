@@ -399,7 +399,18 @@ export function ContinueWatchingHero({
 
             {/* Title */}
             <h2 className="line-clamp-2 text-3xl font-bold leading-tight text-white sm:text-4xl md:text-[42px]">
-              {headline}
+              {detailPath ? (
+                <button
+                  type="button"
+                  title={`Open ${featured.title}`}
+                  className="text-left"
+                  onClick={() => navigate(detailPath)}
+                >
+                  {headline}
+                </button>
+              ) : (
+                headline
+              )}
             </h2>
 
             {/* Episode / movie info */}
@@ -454,18 +465,6 @@ export function ContinueWatchingHero({
                 {continueLabel(featured.nextUpLabel)}
               </button>
 
-              {detailPath ? (
-                <button
-                  type="button"
-                  aria-label={`Details for ${featured.title}`}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/20 px-5 py-3 text-sm font-semibold text-white transition hover:border-pitflix-primary/50 hover:bg-white/5"
-                  onClick={() => navigate(detailPath)}
-                >
-                  <Info className="h-4 w-4" />
-                  Details
-                </button>
-              ) : null}
-
               <button
                 type="button"
                 aria-label="Mark as watched or remove"
@@ -479,7 +478,14 @@ export function ContinueWatchingHero({
           </div>
 
           {/* Right: small poster — hidden on mobile/tablet */}
-          <div className="hidden shrink-0 xl:block">
+          <button
+            type="button"
+            disabled={!detailPath}
+            title={detailPath ? `Open ${featured.title}` : undefined}
+            aria-label={detailPath ? `Open ${featured.title}` : undefined}
+            onClick={detailPath ? () => navigate(detailPath) : undefined}
+            className="hidden shrink-0 rounded-xl transition enabled:cursor-pointer enabled:hover:scale-[1.03] xl:block"
+          >
             <MediaImage
               src={posterSrc}
               fallbackSrc={posterFallback}
@@ -488,7 +494,7 @@ export function ContinueWatchingHero({
               fallbackText={featured.title.slice(0, 2).toUpperCase()}
               loading="eager"
             />
-          </div>
+          </button>
         </div>
       </motion.div>
       </AnimatePresence>

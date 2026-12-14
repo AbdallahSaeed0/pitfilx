@@ -3,6 +3,7 @@ import { MediaImage } from "../ui/MediaImage";
 import { cn } from "../../utils/cn";
 import { getAwardBrandingFallbackSrc } from "../../utils/awardBranding";
 import { toPosterSrc } from "../../utils/posterSrc";
+import { isNextBestPictureAward, NextBestPictureCredit } from "./NextBestPictureCredit";
 
 export type AwardEditionHeroProps = {
   awardId: string;
@@ -88,7 +89,11 @@ export function AwardEditionHero({
             <p className="text-sm text-pitflix-muted">Ceremony edition</p>
           </div>
 
-          {dataSource ? (
+          {isNextBestPictureAward(awardId) ? (
+            <div className="pt-1">
+              <NextBestPictureCredit compact />
+            </div>
+          ) : dataSource ? (
             <div className="pt-1">
               <span className="inline-flex items-center rounded-md border border-white/10 bg-black/25 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-pitflix-muted backdrop-blur-sm">
                 Source · {dataSource}

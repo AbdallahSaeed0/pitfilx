@@ -48,10 +48,9 @@ abstract class AppTextStyles {
 
   static TextStyle navLabel({required bool active}) {
     return dmSans(
-      fontSize: 9,
-      fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-      color: active ? AppColors.logoAccent : AppColors.textInactiveNav,
-      letterSpacing: 9 * 0.04,
+      fontSize: 11,
+      fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+      color: active ? AppColors.textPrimary : AppColors.iconInactive,
     );
   }
 }

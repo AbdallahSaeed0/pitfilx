@@ -32,7 +32,10 @@ async function resolveApiOrigin(): Promise<void> {
 
 async function boot() {
   await resolveApiOrigin();
-  const [{ default: App }, { API_ORIGIN }] = await Promise.all([import("./App"), import("./api/client")]);
+  const [{ default: App }, { API_ORIGIN, waitForApiReady }] = await Promise.all([
+    import("./App"),
+    import("./api/client"),
+  ]);
 
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -60,10 +63,48 @@ async function boot() {
     </React.StrictMode>,
   );
 
+  void autoRefreshAfterLaunch(queryClient, waitForApiReady);
+
   // Hand off from the static splash in index.html (which covered the transparent window while the
   // bundle loaded) to React's own UI. rAF fires after the first commit has painted, so there's no
   // flash of an empty window between the two.
   requestAnimationFrame(dismissBootSplash);
+}
+
+const AUTO_RELOAD_KEY = "pitflix:launch-auto-reloaded";
+
+/**
+ * Does on its own the "refresh" users otherwise had to press after opening the app. One second after
+ * the API is up, every query on screen is refetched (cached data stays visible, so nothing flashes).
+ * If a few seconds later something on screen still has no data — errored or stuck loading — the
+ * whole window reloads once, exactly like pressing refresh. The sessionStorage flag survives that
+ * reload but not an app restart, so it happens at most once per launch and can't loop.
+ */
+async function autoRefreshAfterLaunch(queryClient: QueryClient, waitForApiReady: () => Promise<void>) {
+  let alreadyReloaded = false;
+  try {
+    alreadyReloaded = sessionStorage.getItem(AUTO_RELOAD_KEY) === "1";
+  } catch {
+    // Storage unavailable — treat as not reloaded; the soft refresh below still runs.
+  }
+
+  await waitForApiReady();
+  await new Promise((r) => setTimeout(r, 1000));
+  await queryClient.refetchQueries({ type: "active" }).catch(() => undefined);
+
+  if (alreadyReloaded) return;
+  await new Promise((r) => setTimeout(r, 3000));
+  const stuck = queryClient
+    .getQueryCache()
+    .findAll({ type: "active" })
+    .some((q) => q.state.data === undefined && (q.state.status === "error" || q.state.fetchStatus === "fetching"));
+  if (!stuck) return;
+  try {
+    sessionStorage.setItem(AUTO_RELOAD_KEY, "1");
+  } catch {
+    return; // Can't guard against a reload loop without storage, so don't reload.
+  }
+  window.location.reload();
 }
 
 const dismissBootSplash = () => document.getElementById("boot-splash")?.remove();

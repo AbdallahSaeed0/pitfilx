@@ -35,7 +35,7 @@ class TitleHeroHeader extends StatelessWidget {
     required this.gradientSeed,
     this.imageUrl,
     this.posterUrl,
-    this.height = 200,
+    this.height = 290,
     this.onMorePressed,
     this.isFavorite,
     this.onFavoriteToggled,
@@ -72,9 +72,10 @@ class TitleHeroHeader extends StatelessWidget {
                 end: Alignment.topCenter,
                 colors: [
                   AppColors.bgBase.withValues(alpha: 1),
+                  AppColors.bgBase.withValues(alpha: 0.7),
                   AppColors.bgBase.withValues(alpha: 0),
                 ],
-                stops: const [0, 0.75],
+                stops: const [0, 0.4, 0.85],
               ),
             ),
           ),
@@ -115,8 +116,8 @@ class TitleHeroHeader extends StatelessWidget {
                       AppSpacing.posterRadius,
                     ),
                     child: SizedBox(
-                      width: 56,
-                      height: 84,
+                      width: 84,
+                      height: 126,
                       child: PitflixNetworkImage(
                         posterUrl!,
                         fit: BoxFit.cover,
@@ -125,7 +126,7 @@ class TitleHeroHeader extends StatelessWidget {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 14),
                 ],
                 Expanded(
                   child: Column(
@@ -134,12 +135,14 @@ class TitleHeroHeader extends StatelessWidget {
                     children: [
                       Text(
                         title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
                         style: AppTextStyles.bebas(
-                          fontSize: 36,
-                          letterSpacing: 0.08,
-                        ),
+                          fontSize: 40,
+                          letterSpacing: 0.01,
+                        ).copyWith(height: 0.95),
                       ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 6),
                       Row(
                         children: [
                           Flexible(
@@ -147,28 +150,38 @@ class TitleHeroHeader extends StatelessWidget {
                               metaLine,
                               overflow: TextOverflow.ellipsis,
                               style: AppTextStyles.dmSans(
-                                fontSize: 12,
-                                color: Colors.white.withValues(alpha: 0.55),
+                                fontSize: 13,
+                                color: const Color(0xFFB5B5B5),
                               ),
                             ),
                           ),
                           const SizedBox(width: 8),
                           Container(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
+                              horizontal: 8,
+                              vertical: 3,
                             ),
                             decoration: BoxDecoration(
-                              color: AppColors.accent,
-                              borderRadius: BorderRadius.circular(4),
+                              color: AppColors.bgRaised,
+                              borderRadius: BorderRadius.circular(8),
                             ),
-                            child: Text(
-                              '$rating ★',
-                              style: AppTextStyles.dmSans(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: AppColors.bgBase,
-                              ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.star_rounded,
+                                  size: 13,
+                                  color: AppColors.star,
+                                ),
+                                const SizedBox(width: 3),
+                                Text(
+                                  '$rating',
+                                  style: AppTextStyles.dmSans(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ],
@@ -176,14 +189,10 @@ class TitleHeroHeader extends StatelessWidget {
                       if (progress != null) ...[
                         const SizedBox(height: 8),
                         Container(
-                          height: 6,
+                          height: 4,
                           clipBehavior: Clip.antiAlias,
                           decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(3),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.3),
-                              width: 1,
-                            ),
+                            borderRadius: BorderRadius.circular(2),
                           ),
                           child: Stack(
                             fit: StackFit.expand,
@@ -194,7 +203,7 @@ class TitleHeroHeader extends StatelessWidget {
                                 child: FractionallySizedBox(
                                   widthFactor: progress!.clamp(0.0, 1.0),
                                   child: const ColoredBox(
-                                    color: AppColors.logoAccent,
+                                    color: AppColors.brand,
                                   ),
                                 ),
                               ),

@@ -42,6 +42,9 @@ export const VOLUME_WHEEL_STEP = 5;
 export const PLAYER_SKIP_SECONDS_STORAGE_KEY = "pitflix.player.skipSeconds.v1";
 export const PLAYER_SKIP_SECONDS_MIN = 1;
 export const PLAYER_SKIP_SECONDS_MAX = 120;
+/** Relative seeks up to this size use mpv's frame-exact mode (keyframe snapping would make a
+ *  short skip land seconds off on long-GOP files); bigger jumps use fast keyframe seeking. */
+export const PLAYER_EXACT_SEEK_MAX_SECONDS = 10;
 
 /** Seek-skip button step (back/forward), user-configurable via right-click on the buttons. */
 export function loadPlayerSkipSeconds(): number {

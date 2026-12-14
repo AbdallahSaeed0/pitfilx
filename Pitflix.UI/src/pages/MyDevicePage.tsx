@@ -4,7 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Check, CheckSquare, ChevronLeft, ChevronRight, Clock, Dices, Filter, Film, FolderInput, FolderOpen, FolderPlus, HardDrive, Heart, Keyboard, Lock, PanelLeftClose, PanelLeftOpen, Pencil, Search, Send, Trash2, X, Zap } from "lucide-react";
+import { Check, CheckSquare, ChevronLeft, ChevronRight, Clock, Dices, Filter, Film, FolderInput, FolderOpen, FolderPlus, HardDrive, Heart, Keyboard, Lock, PanelLeftClose, PanelLeftOpen, Pencil, Search, Send, StickyNote, Trash2, X, Zap } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -32,6 +32,7 @@ import { DeviceShortcutsModal } from "../features/device/DeviceShortcutsModal";
 import { AddToCollectionModal, CollectionsPanel, OPEN_COLLECTION_EVENT } from "../features/device/CollectionsPanel";
 import { stageCollectionViewById } from "../features/device/PlayerVideoCollectionsSection";
 import { DeviceFavoritesPanel, DeviceHistoryPanel } from "../features/device/DeviceSavedItemsPanel";
+import { DeviceNotesPanel } from "../features/device/DeviceNotesPanel";
 import { DeviceDurationBadge } from "../features/device/DeviceDurationBadge";
 import { DeviceGlobalSearchPanel } from "../features/device/DeviceGlobalSearchPanel";
 import { getVideoDuration, requestVideoDurations, useVideoDurationsVersion } from "../features/device/deviceDurations";
@@ -99,6 +100,7 @@ const GLOBAL_SEARCH_KEY_NORMAL = "pitflix.device.globalSearch.v1";
 const GLOBAL_SEARCH_KEY_PRIVATE = "pitflix.device.privateGlobalSearch.v1";
 const FAVORITES_OPEN_KEY = "pitflix.device.favoritesOpen.v1";
 const HISTORY_OPEN_KEY = "pitflix.device.historyOpen.v1";
+const NOTES_OPEN_KEY = "pitflix.device.notesOpen.v1";
 // Scroll position per folder path, persisted separately per mode — so switching between saved
 // folders (or closing one via the sidebar and reopening it, or leaving My Device/Private Mode
 // entirely and coming back) restores each folder's own scroll spot independently, not just "the
@@ -218,6 +220,18 @@ export function MyDevicePage() {
       else sessionStorage.removeItem(HISTORY_OPEN_KEY);
     } catch { /* ignore */ }
   }, []);
+  // Notes — like My Favorite / History, available in both modes; the panel keeps a separate list
+  // per mode (see DeviceNotesPanel).
+  const [notesOpen, setNotesOpenState] = useState<boolean>(() => {
+    try { return sessionStorage.getItem(NOTES_OPEN_KEY) === "1"; } catch { return false; }
+  });
+  const setNotesOpen = useCallback((next: boolean) => {
+    setNotesOpenState(next);
+    try {
+      if (next) sessionStorage.setItem(NOTES_OPEN_KEY, "1");
+      else sessionStorage.removeItem(NOTES_OPEN_KEY);
+    } catch { /* ignore */ }
+  }, []);
   const [assignVideoPaths, setAssignVideoPaths] = useState<string[] | null>(null);
 
   // This page fills <main>'s box exactly (see the top-level wrapper below) by sitting absolutely
@@ -297,7 +311,7 @@ export function MyDevicePage() {
       setPrivateModeActive(true);
       setPrivateCurrentPath(null);
       setFavoritesOpen(false);
-      setHistoryOpen(false);
+      setHistoryOpen(false); setNotesOpen(false);
       setCollectionsOpen(true);
       window.dispatchEvent(new CustomEvent(OPEN_COLLECTION_EVENT, { detail: { id: collectionId } }));
       return;
@@ -308,6 +322,7 @@ export function MyDevicePage() {
       setCollectionsOpen(false);
       setFavoritesOpen(panel === "favorites");
       setHistoryOpen(panel === "history");
+      setNotesOpen(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.search]);
@@ -1052,24 +1067,25 @@ export function MyDevicePage() {
   const openFolderFromSearch = useCallback((path: string) => {
     setCollectionsOpen(false);
     setFavoritesOpen(false);
-    setHistoryOpen(false);
+    setHistoryOpen(false); setNotesOpen(false);
     exitSelectionMode();
     setGlobalSearchInput('');
     setCurrentPath(path);
-  }, [setCollectionsOpen, setFavoritesOpen, setHistoryOpen, exitSelectionMode, setGlobalSearchInput, setCurrentPath]);
+  }, [setCollectionsOpen, setFavoritesOpen, setHistoryOpen, setNotesOpen, exitSelectionMode, setGlobalSearchInput, setCurrentPath]);
 
   // Any sidebar navigation (a location, My Favorite, History, My Videos) also leaves search.
-  const searchNavSnapshotRef = useRef({ currentPath, collectionsOpen, favoritesOpen, historyOpen });
+  const searchNavSnapshotRef = useRef({ currentPath, collectionsOpen, favoritesOpen, historyOpen, notesOpen });
   useEffect(() => {
     const prev = searchNavSnapshotRef.current;
-    searchNavSnapshotRef.current = { currentPath, collectionsOpen, favoritesOpen, historyOpen };
+    searchNavSnapshotRef.current = { currentPath, collectionsOpen, favoritesOpen, historyOpen, notesOpen };
     if (
       prev.currentPath === currentPath && prev.collectionsOpen === collectionsOpen &&
-      prev.favoritesOpen === favoritesOpen && prev.historyOpen === historyOpen
+      prev.favoritesOpen === favoritesOpen && prev.historyOpen === historyOpen &&
+      prev.notesOpen === notesOpen
     ) return;
     if (globalSearchInput) setGlobalSearchInput('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentPath, collectionsOpen, favoritesOpen, historyOpen]);
+  }, [currentPath, collectionsOpen, favoritesOpen, historyOpen, notesOpen]);
 
   const enterSelectionMode = useCallback(() => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
@@ -1698,6 +1714,14 @@ export function MyDevicePage() {
   const folderCount = entries.filter((e) => e.is_directory).length;
   const fileCount = entries.length - folderCount;
   const filtersActive = typeFilter !== 'all' || sortBy !== 'default';
+  const totalBytes = entries.reduce((sum, e) => sum + (e.is_directory ? 0 : e.size_bytes ?? 0), 0);
+  const typeCounts: Record<'all' | 'folder' | 'video' | 'image' | 'doc', number> = {
+    all: entries.length,
+    folder: folderCount,
+    video: entries.filter((e) => !e.is_directory && e.media_kind === 'video').length,
+    image: entries.filter((e) => !e.is_directory && e.media_kind === 'image').length,
+    doc: entries.filter((e) => !e.is_directory && e.media_kind !== 'video' && e.media_kind !== 'image').length,
+  };
 
   return (
     <div
@@ -2156,6 +2180,7 @@ export function MyDevicePage() {
           {([
             { key: 'favorites', label: 'My Favorite', icon: Heart, open: favoritesOpen, set: setFavoritesOpen },
             { key: 'history', label: 'History', icon: Clock, open: historyOpen, set: setHistoryOpen },
+            { key: 'notes', label: 'Notes', icon: StickyNote, open: notesOpen, set: setNotesOpen },
           ] as const).map((item) => {
             const Icon = item.icon;
             return (
@@ -2166,7 +2191,7 @@ export function MyDevicePage() {
                   if (item.open) { item.set(false); return; }
                   setCollectionsOpen(false);
                   setFavoritesOpen(false);
-                  setHistoryOpen(false);
+                  setHistoryOpen(false); setNotesOpen(false);
                   item.set(true);
                   setCurrentPath(null);
                   exitSelectionMode();
@@ -2203,7 +2228,7 @@ export function MyDevicePage() {
               onClick={() => {
                 if (collectionsOpen) { setCollectionsOpen(false); return; }
                 setFavoritesOpen(false);
-                setHistoryOpen(false);
+                setHistoryOpen(false); setNotesOpen(false);
                 setCollectionsOpen(true); setCurrentPath(null); exitSelectionMode();
               }}
               style={{
@@ -2243,7 +2268,7 @@ export function MyDevicePage() {
                 onClick={() => {
                   setCollectionsOpen(false);
                   setFavoritesOpen(false);
-                  setHistoryOpen(false);
+                  setHistoryOpen(false); setNotesOpen(false);
                   if (isActive) { setCurrentPath(null); exitSelectionMode(); return; }
                   const subpathKey = privateModeActive ? LAST_SUBPATH_KEY_PRIVATE : LAST_SUBPATH_KEY_NORMAL;
                   const resumePath = loadLastSubpathMap(subpathKey)[p] ?? p;
@@ -2308,7 +2333,7 @@ export function MyDevicePage() {
 
           {/* Add location */}
           <div
-            onClick={() => { setCollectionsOpen(false); setFavoritesOpen(false); setHistoryOpen(false); void pickFolder(); }}
+            onClick={() => { setCollectionsOpen(false); setFavoritesOpen(false); setHistoryOpen(false); setNotesOpen(false); void pickFolder(); }}
             title={sidebarCollapsed ? 'Add location' : undefined}
             style={{ display: 'flex', alignItems: 'center', justifyContent: sidebarCollapsed ? 'center' : 'flex-start', gap: 9, padding: sidebarCollapsed ? '9px 0' : '9px 10px', borderRadius: 8, cursor: 'pointer', border: '1px dashed rgba(255,255,255,0.09)', marginTop: 6, transition: 'border-color 0.15s, background 0.15s' }}
             onMouseEnter={(e) => { (e.currentTarget as HTMLDivElement).style.borderColor = 'rgba(124,58,237,0.38)'; (e.currentTarget as HTMLDivElement).style.background = 'rgba(124,58,237,0.05)'; }}
@@ -2332,13 +2357,13 @@ export function MyDevicePage() {
 
         {/* Top bar — only when browsing a folder */}
         {currentPath ? (
-          <div style={{ flexShrink: 0, padding: '14px 7rem 14px 24px', display: 'flex', alignItems: 'center', gap: 12, borderBottom: '1px solid rgba(255,255,255,0.07)', background: '#141414' }}>
+          <div style={{ flexShrink: 0, padding: '14px 7rem 14px 24px', display: 'flex', alignItems: 'center', gap: 10, borderBottom: '1px solid rgba(255,255,255,0.07)', background: '#141418' }}>
             {/* Back + breadcrumb */}
             <div style={{ display: 'flex', alignItems: 'center', gap: 5, flex: 1, minWidth: 0 }}>
               <button
                 type="button"
                 onClick={() => goBackFromBrowse()}
-                style={{ width: 28, height: 28, borderRadius: 7, background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.07)', color: 'rgba(180,180,220,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', flexShrink: 0, transition: 'all 0.15s' }}
+                aria-label="Back" style={{ width: 34, height: 34, borderRadius: 9, background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)', color: 'rgba(180,180,220,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', flexShrink: 0, transition: 'all 0.15s' }}
                 onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.08)'; (e.currentTarget as HTMLButtonElement).style.color = '#e0e0f0'; }}
                 onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.04)'; (e.currentTarget as HTMLButtonElement).style.color = 'rgba(180,180,220,0.5)'; }}
               >
@@ -2346,16 +2371,18 @@ export function MyDevicePage() {
                   <path d="M19 12H5"/><path d="M12 5l-7 7 7 7"/>
                 </svg>
               </button>
-              <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="rgba(180,180,220,0.22)" strokeWidth="2" strokeLinecap="round" style={{ flexShrink: 0 }}>
-                <polyline points="9 18 15 12 9 6"/>
-              </svg>
-              <span style={{ fontSize: 12.5, fontWeight: 600, color: 'rgba(224,224,240,0.8)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {currentPath.replace(/[/\\]+$/, '').split(/[/\\]/).pop() ?? currentPath}
-              </span>
+              <div style={{ minWidth: 0, marginLeft: 6 }}>
+                <div style={{ fontSize: 19, fontWeight: 700, color: '#f0f0fa', letterSpacing: -0.2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', lineHeight: 1.2 }}>
+                  {currentPath.replace(/[/\\]+$/, '').split(/[/\\]/).pop() ?? currentPath}
+                </div>
+                <div style={{ fontSize: 11.5, color: 'rgba(180,180,220,0.5)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: 2 }}>
+                  {busy ? 'Loading…' : `${folderCount} folder${folderCount === 1 ? '' : 's'} · ${fileCount} file${fileCount === 1 ? '' : 's'}${totalBytes > 0 ? ` · ${formatBytes(totalBytes)}` : ''}`}
+                </div>
+              </div>
             </div>
 
             {/* Search */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.07)', borderRadius: 8, padding: '7px 12px', width: 220, flexShrink: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: '#0f0f12', border: '1px solid rgba(255,255,255,0.09)', borderRadius: 10, padding: '0 12px', height: 36, width: 240, flexShrink: 0 }}>
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="rgba(180,180,220,0.28)" strokeWidth="2" strokeLinecap="round">
                 <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
               </svg>
@@ -2365,7 +2392,7 @@ export function MyDevicePage() {
                 placeholder="Search files…"
                 value={filterText}
                 onChange={(e) => setFilterText(e.target.value)}
-                style={{ background: 'transparent', border: 'none', color: '#e0e0f0', fontSize: 12, fontFamily: 'inherit', width: '100%', outline: 'none' }}
+                style={{ background: 'transparent', border: 'none', color: '#e0e0f0', fontSize: 13, fontFamily: 'inherit', width: '100%', outline: 'none' }}
               />
             </div>
 
@@ -2394,10 +2421,11 @@ export function MyDevicePage() {
               <button
                 type="button"
                 onClick={() => setFilterMenuOpen((v) => !v)}
-                title="Filter"
+                title="Sort"
+                aria-label="Sort"
                 style={{
-                  width: 32, height: 32, display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  borderRadius: 8, cursor: 'pointer', flexShrink: 0, transition: 'all 0.15s',
+                  width: 36, height: 36, display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  borderRadius: 10, cursor: 'pointer', flexShrink: 0, transition: 'all 0.15s',
                   background: filtersActive ? 'rgba(124,58,237,0.18)' : 'rgba(255,255,255,0.04)',
                   border: `1px solid ${filtersActive ? 'rgba(124,58,237,0.4)' : 'rgba(255,255,255,0.07)'}`,
                   color: filtersActive ? '#c4b5fd' : 'rgba(180,180,220,0.6)',
@@ -2470,8 +2498,8 @@ export function MyDevicePage() {
               onClick={toggleSelectionMode}
               title={selectionMode ? 'Cancel select' : 'Select items'}
               style={{
-                width: 32, height: 32, display: 'flex', alignItems: 'center', justifyContent: 'center',
-                borderRadius: 8, cursor: 'pointer', flexShrink: 0, transition: 'all 0.15s',
+                height: 36, padding: '0 13px', display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 600, fontFamily: 'inherit',
+                borderRadius: 10, cursor: 'pointer', flexShrink: 0, transition: 'all 0.15s',
                 background: selectionMode ? 'rgba(124,58,237,0.18)' : 'rgba(255,255,255,0.04)',
                 border: `1px solid ${selectionMode ? 'rgba(124,58,237,0.4)' : 'rgba(255,255,255,0.07)'}`,
                 color: selectionMode ? '#c4b5fd' : 'rgba(180,180,220,0.6)',
@@ -2480,14 +2508,16 @@ export function MyDevicePage() {
               onMouseLeave={(e) => { if (!selectionMode) (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.04)'; }}
             >
               <CheckSquare style={{ width: 14, height: 14 }} />
+              {selectionMode ? 'Done' : 'Select'}
             </button>
 
             {/* Add folder button — icon only */}
             <button
               type="button"
               onClick={() => { setNewFolderDraft(suggestNewFolderName(entries)); setNewFolderOpen(true); }}
-              title="Add folder"
-              style={{ width: 32, height: 32, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'linear-gradient(135deg,#7c3aed,#5b21b6)', color: 'white', border: 'none', borderRadius: 8, cursor: 'pointer', flexShrink: 0, boxShadow: '0 4px 20px rgba(124,58,237,0.32)', transition: 'transform 0.1s, box-shadow 0.15s' }}
+              title="New folder"
+              aria-label="New folder"
+              style={{ width: 36, height: 36, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'linear-gradient(135deg,#7c3aed,#5b21b6)', color: 'white', border: 'none', borderRadius: 10, cursor: 'pointer', flexShrink: 0, boxShadow: '0 4px 20px rgba(124,58,237,0.32)', transition: 'transform 0.1s, box-shadow 0.15s' }}
               onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.transform = 'translateY(-1px)'; (e.currentTarget as HTMLButtonElement).style.boxShadow = '0 6px 24px rgba(124,58,237,0.45)'; }}
               onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.transform = 'translateY(0)'; (e.currentTarget as HTMLButtonElement).style.boxShadow = '0 4px 20px rgba(124,58,237,0.32)'; }}
             >
@@ -2500,11 +2530,12 @@ export function MyDevicePage() {
                 type="button"
                 onClick={() => setQuickSortOpen(true)}
                 title="Quick sort"
-                style={{ width: 32, height: 32, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.07)', color: 'rgba(180,180,220,0.6)', borderRadius: 8, cursor: 'pointer', flexShrink: 0, transition: 'all 0.15s' }}
+                style={{ height: 36, padding: '0 13px', display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 600, fontFamily: 'inherit', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)', color: 'rgba(210,210,235,0.8)', borderRadius: 10, cursor: 'pointer', flexShrink: 0, transition: 'all 0.15s' }}
                 onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.08)'; (e.currentTarget as HTMLButtonElement).style.color = '#e0e0f0'; }}
-                onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.04)'; (e.currentTarget as HTMLButtonElement).style.color = 'rgba(180,180,220,0.6)'; }}
+                onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.04)'; (e.currentTarget as HTMLButtonElement).style.color = 'rgba(210,210,235,0.8)'; }}
               >
                 <Zap style={{ width: 14, height: 14 }} />
+                Quick sort
               </button>
             ) : null}
 
@@ -2514,11 +2545,12 @@ export function MyDevicePage() {
                 type="button"
                 onClick={() => setRouletteOpen(true)}
                 title="Roulette"
-                style={{ width: 32, height: 32, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.07)', color: 'rgba(180,180,220,0.6)', borderRadius: 8, cursor: 'pointer', flexShrink: 0, transition: 'all 0.15s' }}
+                style={{ height: 36, padding: '0 13px', display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 600, fontFamily: 'inherit', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)', color: 'rgba(210,210,235,0.8)', borderRadius: 10, cursor: 'pointer', flexShrink: 0, transition: 'all 0.15s' }}
                 onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.08)'; (e.currentTarget as HTMLButtonElement).style.color = '#e0e0f0'; }}
-                onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.04)'; (e.currentTarget as HTMLButtonElement).style.color = 'rgba(180,180,220,0.6)'; }}
+                onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.04)'; (e.currentTarget as HTMLButtonElement).style.color = 'rgba(210,210,235,0.8)'; }}
               >
                 <Dices style={{ width: 14, height: 14 }} />
+                Roulette
               </button>
             ) : null}
           </div>
@@ -2630,8 +2662,8 @@ export function MyDevicePage() {
               {/* ── Last played slider ──────────────────────────────────── */}
               {!busy && !selectionMode && lastPlayedEntries.length > 0 ? (
                 <div style={{ marginBottom: 14, position: 'relative' }}>
-                  <div style={{ fontSize: 9, letterSpacing: 2, textTransform: 'uppercase', color: '#7c3aed', fontWeight: 700, marginBottom: 8, paddingLeft: 2 }}>
-                    Resume where you left off
+                  <div style={{ fontSize: 14, fontWeight: 700, color: '#f0f0fa', marginBottom: 10, paddingLeft: 2 }}>
+                    Continue watching
                   </div>
                   <div style={{ position: 'relative' }}>
                     {resumeSliderScroll.canLeft ? (
@@ -2669,14 +2701,14 @@ export function MyDevicePage() {
                           style={{
                             scrollSnapAlign: 'start',
                             flex: '0 0 auto',
-                            width: 260,
-                            background: 'linear-gradient(to right,rgba(124,58,237,0.12),rgba(124,58,237,0.03))',
-                            border: '1px solid rgba(124,58,237,0.22)',
+                            width: 300,
+                            background: '#18181d',
+                            border: '1px solid rgba(255,255,255,0.07)',
                             borderRadius: 12,
                             display: 'flex',
                             alignItems: 'center',
                             gap: 10,
-                            padding: '10px 12px',
+                            padding: 8,
                             position: 'relative',
                             overflow: 'hidden',
                             cursor: 'pointer',
@@ -2689,7 +2721,7 @@ export function MyDevicePage() {
                           }}
                           onMouseLeave={(ev) => {
                             (ev.currentTarget as HTMLDivElement).style.transform = 'translateY(0)';
-                            (ev.currentTarget as HTMLDivElement).style.borderColor = 'rgba(124,58,237,0.22)';
+                            (ev.currentTarget as HTMLDivElement).style.borderColor = 'rgba(255,255,255,0.07)';
                           }}
                         >
                           <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 3, background: '#7c3aed', borderRadius: '3px 0 0 3px' }} />
@@ -2712,7 +2744,7 @@ export function MyDevicePage() {
                           >
                             <X style={{ width: 11, height: 11 }} />
                           </button>
-                          <div style={{ width: 48, height: 32, background: '#1C1C1C', borderRadius: 7, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, border: '1px solid rgba(124,58,237,0.2)', overflow: 'hidden' }}>
+                          <div style={{ width: 96, height: 54, background: '#1C1C1C', borderRadius: 7, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, border: '1px solid rgba(124,58,237,0.2)', overflow: 'hidden' }}>
                             <LazyFolderThumb mode="video" path={item.path} />
                           </div>
                           <div style={{ flex: 1, minWidth: 0 }}>
@@ -2749,6 +2781,43 @@ export function MyDevicePage() {
                 </div>
               ) : null}
 
+              {/* Type pills with counts + current sort */}
+              {!busy && entries.length > 0 ? (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 14 }}>
+                  {TYPE_FILTERS.filter((tf) => tf.id === 'all' || typeCounts[tf.id] > 0).map((tf) => {
+                    const active = typeFilter === tf.id;
+                    return (
+                      <button
+                        key={tf.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setTypeFilter(tf.id)}
+                        style={{
+                          height: 32, padding: '0 12px', display: 'flex', alignItems: 'center', gap: 7, borderRadius: 999,
+                          fontSize: 12.5, fontWeight: 600, fontFamily: 'inherit', cursor: 'pointer', transition: 'all 0.15s',
+                          background: active ? '#7c3aed' : 'rgba(255,255,255,0.04)',
+                          border: `1px solid ${active ? '#7c3aed' : 'rgba(255,255,255,0.08)'}`,
+                          color: active ? '#fff' : 'rgba(210,210,235,0.75)',
+                        }}
+                      >
+                        {tf.label}
+                        <span style={{ fontSize: 11, fontWeight: 700, fontVariantNumeric: 'tabular-nums', color: active ? 'rgba(255,255,255,0.8)' : 'rgba(180,180,220,0.45)' }}>
+                          {typeCounts[tf.id]}
+                        </span>
+                      </button>
+                    );
+                  })}
+                  <div style={{ flex: 1 }} />
+                  <button
+                    type="button"
+                    onClick={() => setFilterMenuOpen((v) => !v)}
+                    style={{ height: 32, padding: '0 10px', display: 'flex', alignItems: 'center', gap: 6, background: 'transparent', border: 'none', color: 'rgba(180,180,220,0.6)', fontSize: 12, fontWeight: 600, fontFamily: 'inherit', cursor: 'pointer' }}
+                  >
+                    Sort: <span style={{ color: '#e0e0f0' }}>{SORT_OPTIONS.find((so) => so.id === sortBy)?.label ?? 'Default'}</span>
+                  </button>
+                </div>
+              ) : null}
+
               {/* Search results count */}
               {filterText && !busy ? (
                 <p style={{ fontSize: 10.5, color: 'rgba(180,180,220,0.3)', marginBottom: 8 }}>
@@ -2768,7 +2837,7 @@ export function MyDevicePage() {
                     ref={virtualizer.measureElement}
                     style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${virtualRow.start - scrollMargin}px)` }}
                   >
-                    <div style={{ display: 'grid', gridTemplateColumns: `repeat(${effectiveCols}, minmax(0, 1fr))`, gap: `${GRID_GAP}px`, paddingBottom: 3 }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: `repeat(${effectiveCols}, minmax(0, 1fr))`, gap: `${GRID_GAP}px`, alignItems: 'start', paddingBottom: 14 }}>
                       {rows[virtualRow.index].map((e) => {
                         const isSelected = selectionMode && selectedPaths.has(e.path);
                         const isMoveTarget =
@@ -2777,10 +2846,7 @@ export function MyDevicePage() {
                         const isBeingDragged = !!draggingPaths && draggingPaths.includes(e.path);
                         const isDropHover = dragOverPath === e.path && e.is_directory;
 
-                        const thumbH = Math.max(80, Math.round(120 - (effectiveCols - 3) * 8));
-                        const thumbBg = e.is_directory
-                          ? 'linear-gradient(160deg,rgba(124,58,237,0.07),rgba(124,58,237,0.02))'
-                          : '#1C1C1C';
+                        const ext = e.is_directory ? '' : (e.name.match(/\.([a-z0-9]{1,5})$/i)?.[1] ?? '').toUpperCase();
 
                         return (
                           <button
@@ -2860,10 +2926,10 @@ export function MyDevicePage() {
                               setDragOverPathBoth(null);
                             }}
                             style={{
-                              borderRadius: 10, overflow: 'hidden', position: 'relative',
+                              borderRadius: 10, overflow: 'hidden', position: 'relative', padding: 0, fontFamily: 'inherit',
                               cursor: draggingPaths ? (isDropHover ? 'copy' : 'grabbing') : 'pointer',
-                              background: '#1C1C1C',
-                              border: `1px solid ${isDropHover ? 'rgba(124,58,237,0.9)' : isSelected ? 'rgba(124,58,237,0.7)' : isMoveTarget ? 'rgba(124,58,237,0.35)' : 'rgba(255,255,255,0.07)'}`,
+                              background: e.is_directory ? '#18181d' : 'transparent',
+                              border: `1px solid ${isDropHover ? 'rgba(124,58,237,0.9)' : isSelected ? 'rgba(124,58,237,0.7)' : isMoveTarget ? 'rgba(124,58,237,0.35)' : e.is_directory ? 'rgba(255,255,255,0.07)' : 'transparent'}`,
                               opacity: isBeingDragged ? 0.4 : 1,
                               boxShadow: isDropHover ? '0 0 0 2px rgba(124,58,237,0.5) inset' : undefined,
                               textAlign: 'left', transformOrigin: 'center center',
@@ -2871,10 +2937,11 @@ export function MyDevicePage() {
                             }}
                             onMouseEnter={(ev) => {
                               const el = ev.currentTarget as HTMLButtonElement;
-                              const scale = e.media_kind === 'video' ? 1.32 : 1.2;
+                              const scale = e.is_directory ? 1.03 : e.media_kind === 'video' ? 1.32 : 1.2;
                               el.style.transform = `translateY(-2px) scale(${scale})`;
                               el.style.boxShadow = '0 20px 48px rgba(0,0,0,0.65)';
                               el.style.borderColor = 'rgba(124,58,237,0.3)';
+                              if (!e.is_directory) el.style.background = '#18181d';
                               el.style.zIndex = '10';
                               // The virtualized row wrapper has its own `transform` (translateY, for
                               // positioning), which creates a *separate* CSS stacking context — this
@@ -2888,7 +2955,8 @@ export function MyDevicePage() {
                               const el = ev.currentTarget as HTMLButtonElement;
                               el.style.transform = 'translateY(0) scale(1)';
                               el.style.boxShadow = 'none';
-                              el.style.borderColor = isSelected ? 'rgba(124,58,237,0.7)' : isMoveTarget ? 'rgba(124,58,237,0.35)' : 'rgba(255,255,255,0.06)';
+                              el.style.borderColor = isSelected ? 'rgba(124,58,237,0.7)' : isMoveTarget ? 'rgba(124,58,237,0.35)' : e.is_directory ? 'rgba(255,255,255,0.07)' : 'transparent';
+                              el.style.background = e.is_directory ? '#18181d' : 'transparent';
                               el.style.zIndex = '0';
                               const rowEl = el.closest<HTMLElement>('[data-index]');
                               if (rowEl) rowEl.style.zIndex = '';
@@ -2949,36 +3017,58 @@ export function MyDevicePage() {
                               </div>
                             ) : null}
 
-                            {/* Thumbnail */}
-                            <div style={{ height: thumbH, background: thumbBg, display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative', overflow: 'hidden' }}>
-                              {e.is_directory ? (
-                                <svg width="40" height="36" viewBox="0 0 40 36" fill="none">
-                                  <path d="M2 5C2 3.34 3.34 2 5 2H15L19 8H35C36.66 8 38 9.34 38 11V31C38 32.66 36.66 34 35 34H5C3.34 34 2 32.66 2 31V5Z" fill="rgba(124,58,237,0.15)" stroke="rgba(124,58,237,0.45)" strokeWidth="1.4"/>
-                                  <path d="M2 14H38" stroke="rgba(124,58,237,0.15)" strokeWidth="1"/>
-                                </svg>
-                              ) : e.media_kind === 'image' ? (
-                                <LazyFolderThumb mode="image" path={e.path} />
-                              ) : e.media_kind === 'video' ? (
-                                <>
-                                  <DeviceVideoHoverPreview path={e.path}>
-                                    <LazyFolderThumb mode="video" path={e.path} />
-                                  </DeviceVideoHoverPreview>
-                                  <DeviceDurationBadge path={e.path} />
-                                </>
-                              ) : (
-                                <svg width="24" height="30" viewBox="0 0 24 30" fill="none" stroke="rgba(180,180,220,0.2)" strokeWidth="1.4" strokeLinecap="round">
-                                  <path d="M14 2H6a2 2 0 0 0-2 2v24a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8z"/>
-                                  <polyline points="14 2 14 8 20 8"/>
-                                </svg>
-                              )}
-                            </div>
-
-                            {/* Name strip */}
-                            <div style={{ padding: '7px 9px 8px' }}>
-                              <div style={{ fontSize: 11, fontWeight: 500, color: '#c0c0d8', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', lineHeight: 1.3, transition: 'color 0.15s' }}>
-                                {e.name}
+                            {e.is_directory ? (
+                              /* Folder: slim card — icon, name, and "Folder" */
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '11px 12px', minWidth: 0 }}>
+                                <div style={{ width: 36, height: 36, borderRadius: 9, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(124,58,237,0.14)', border: '1px solid rgba(124,58,237,0.3)' }}>
+                                  <svg width="18" height="16" viewBox="0 0 40 36" fill="none">
+                                    <path d="M2 5C2 3.34 3.34 2 5 2H15L19 8H35C36.66 8 38 9.34 38 11V31C38 32.66 36.66 34 35 34H5C3.34 34 2 32.66 2 31V5Z" fill="rgba(167,139,250,0.35)" stroke="#a78bfa" strokeWidth="2.4"/>
+                                  </svg>
+                                </div>
+                                <div style={{ minWidth: 0, flex: 1 }}>
+                                  <div title={e.name} style={{ fontSize: 13, fontWeight: 600, color: '#e8e8f4', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', lineHeight: 1.3 }}>
+                                    {e.name}
+                                  </div>
+                                  <div style={{ fontSize: 11, color: 'rgba(180,180,220,0.45)', marginTop: 1 }}>Folder</div>
+                                </div>
                               </div>
-                            </div>
+                            ) : (
+                              <>
+                                {/* Thumbnail — 16:9, file size top-left, duration bottom-right */}
+                                <div style={{ aspectRatio: '16 / 9', background: '#1C1C1C', borderRadius: 9, border: '1px solid rgba(255,255,255,0.07)', display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative', overflow: 'hidden' }}>
+                                  {e.media_kind === 'image' ? (
+                                    <LazyFolderThumb mode="image" path={e.path} />
+                                  ) : e.media_kind === 'video' ? (
+                                    <>
+                                      <DeviceVideoHoverPreview path={e.path}>
+                                        <LazyFolderThumb mode="video" path={e.path} />
+                                      </DeviceVideoHoverPreview>
+                                      <DeviceDurationBadge path={e.path} />
+                                    </>
+                                  ) : (
+                                    <svg width="24" height="30" viewBox="0 0 24 30" fill="none" stroke="rgba(180,180,220,0.2)" strokeWidth="1.4" strokeLinecap="round">
+                                      <path d="M14 2H6a2 2 0 0 0-2 2v24a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8z"/>
+                                      <polyline points="14 2 14 8 20 8"/>
+                                    </svg>
+                                  )}
+                                  {e.size_bytes != null && e.size_bytes > 0 && !selectionMode ? (
+                                    <span style={{ position: 'absolute', left: 6, top: 6, zIndex: 3, pointerEvents: 'none', background: 'rgba(0,0,0,0.72)', color: '#f0f0fa', fontSize: 10, fontWeight: 700, fontVariantNumeric: 'tabular-nums', padding: '2px 6px', borderRadius: 4, lineHeight: 1.3 }}>
+                                      {formatBytes(e.size_bytes)}
+                                    </span>
+                                  ) : null}
+                                </div>
+
+                                {/* Name + type */}
+                                <div style={{ padding: '6px 3px 4px' }}>
+                                  <div title={e.name} style={{ fontSize: 12, fontWeight: 600, color: '#dcdcec', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', lineHeight: 1.3 }}>
+                                    {fileDisplayTitle(e.name)}
+                                  </div>
+                                  {ext ? (
+                                    <div style={{ fontSize: 10.5, color: 'rgba(180,180,220,0.45)', lineHeight: 1.3, marginTop: 1 }}>{ext}</div>
+                                  ) : null}
+                                </div>
+                              </>
+                            )}
                           </button>
                         );
                       })}
@@ -3013,6 +3103,8 @@ export function MyDevicePage() {
               searchRoots={privateModeActive ? [...privateFolders, ...normalSaved] : normalSaved}
               excludeRoots={privateModeActive ? [] : privateFolders}
             />
+          ) : notesOpen ? (
+            <DeviceNotesPanel privateMode={privateModeActive} />
           ) : (
             /* Empty / welcome state when no folder selected */
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: 16, color: 'rgba(180,180,220,0.3)', textAlign: 'center', padding: '0 40px' }}>

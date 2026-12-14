@@ -5,6 +5,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type { PlaybackLaunchState } from "../types/playback";
+import { PLAYER_EXACT_SEEK_MAX_SECONDS } from "../features/player/playerConstants";
 import type { EpisodeRef, ResumeHints, PlaybackStoreSnapshot } from "./playbackTypes";
 
 /** Stable POL episode key (matches typical `EpisodeRef.key` usage). */
@@ -108,7 +109,10 @@ export async function playbackSeekAbsolute(seconds: number): Promise<void> {
   await invoke("player2_send", { cmd });
 }
 
-export async function playbackSeekRelative(deltaSeconds: number, exact = Math.abs(deltaSeconds) <= 1): Promise<void> {
+export async function playbackSeekRelative(
+  deltaSeconds: number,
+  exact = Math.abs(deltaSeconds) <= PLAYER_EXACT_SEEK_MAX_SECONDS,
+): Promise<void> {
   const cmd: PlayerCommand = { type: "SeekRelative", payload: { seconds: deltaSeconds, exact } };
   await invoke("player2_send", { cmd });
 }

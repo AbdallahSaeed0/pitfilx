@@ -15,6 +15,7 @@ import { formatListMenuLabel } from "../../utils/listMarks";
 import { MediaImage } from "../../components/ui/MediaImage";
 import { POSTER_WIDTHS, toPosterSrc } from "../../utils/posterSrc";
 import { cn } from "../../utils/cn";
+import { RouletteGrid, sampleForGrid } from "./RouletteGrid";
 
 export type RouletteModalProps = {
   open: boolean;
@@ -35,19 +36,6 @@ type RouletteItem = {
   mediaKind: "movie" | "series";
   goTo: () => void;
 };
-
-// Slider geometry — fixed pixel sizes keep the centering math simple and predictable.
-const SLIDER_ITEM_W = 132;
-const SLIDER_ITEM_H = 198;
-const SLIDER_GAP = 14;
-const SLIDER_STEP = SLIDER_ITEM_W + SLIDER_GAP;
-const SLIDER_VIEWPORT_W = 700;
-const SLIDER_CENTER_OFFSET = SLIDER_VIEWPORT_W / 2 - SLIDER_ITEM_W / 2;
-const SLIDE_DURATION_MS = 3800;
-
-function sliderOffsetForIndex(index: number): number {
-  return SLIDER_CENTER_OFFSET - index * SLIDER_STEP;
-}
 
 function continueSeasonRoute(card: WatchingCurrentlyCard): string {
   let s = card.nextSeason;
@@ -82,13 +70,13 @@ export function RouletteModal({ open, onClose }: RouletteModalProps) {
   const [spinning, setSpinning] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Slider reel state — a (possibly repeated) run of items long enough to land exactly on the winner.
-  const [sliderItems, setSliderItems] = useState<RouletteItem[]>([]);
-  const [sliderOffset, setSliderOffset] = useState(0);
-  const [sliderAnimate, setSliderAnimate] = useState(false);
-
-  const timeoutRef = useRef<number | null>(null);
-  const rafRef = useRef<number | null>(null);
+  // Grid roulette — the tiles on screen (whole pool, or a sample of a big one), the winner's tile,
+  // and a counter that starts each spin in <RouletteGrid>.
+  const [gridItems, setGridItems] = useState<RouletteItem[]>([]);
+  const [shownCount, setShownCount] = useState(0);
+  const [gridWinnerPos, setGridWinnerPos] = useState(0);
+  const [spinId, setSpinId] = useState(0);
+  const pendingWinnerKeyRef = useRef<string | null>(null);
 
   const watchingQ = useQuery({
     queryKey: ["home-watching-currently"],
@@ -123,28 +111,15 @@ export function RouletteModal({ open, onClose }: RouletteModalProps) {
     staleTime: 30_000,
   });
 
-  function clearSpinTimer() {
-    if (timeoutRef.current != null) {
-      window.clearTimeout(timeoutRef.current);
-      timeoutRef.current = null;
-    }
-    if (rafRef.current != null) {
-      window.cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-  }
-
   function reset() {
-    clearSpinTimer();
+    pendingWinnerKeyRef.current = null;
     setPhase("choose");
     setPool(null);
     setActiveKey(null);
     setSpinning(false);
     setBuildingPool(false);
     setError(null);
-    setSliderItems([]);
-    setSliderOffset(0);
-    setSliderAnimate(false);
+    setGridItems([]);
     setCustomQuery("");
     setDebouncedCustomQuery("");
   }
@@ -152,8 +127,6 @@ export function RouletteModal({ open, onClose }: RouletteModalProps) {
   useEffect(() => {
     if (!open) reset();
   }, [open]);
-
-  useEffect(() => () => clearSpinTimer(), []);
 
   useEffect(() => {
     if (!open) return;
@@ -336,47 +309,20 @@ export function RouletteModal({ open, onClose }: RouletteModalProps) {
 
   function runSpin(items: RouletteItem[]) {
     if (items.length === 0) return;
-    clearSpinTimer();
-    setSpinning(true);
-    setActiveKey(null);
-
     const winnerIndex = Math.floor(Math.random() * items.length);
     const winner = items[winnerIndex]!;
+    const { shown, winnerPos } = sampleForGrid(items, winnerIndex);
+    pendingWinnerKeyRef.current = winner.key;
+    setGridItems(shown);
+    setGridWinnerPos(winnerPos);
+    setActiveKey(null);
+    setSpinning(true);
+    setSpinId((n) => n + 1);
+  }
 
-    if (items.length === 1) {
-      setSliderItems(items);
-      setSliderAnimate(false);
-      setSliderOffset(sliderOffsetForIndex(0));
-      setSpinning(false);
-      setActiveKey(winner.key);
-      return;
-    }
-
-    // Build a long strip that repeats the pool a few laps' worth, ending exactly on the winner, plus
-    // a short trailing run so a few "next" posters are still visible past the landing spot.
-    const laps = items.length <= 6 ? 5 : items.length <= 20 ? 3 : items.length <= 60 ? 2 : 1;
-    const targetIndex = laps * items.length + winnerIndex;
-    const trailing = Math.min(items.length - 1, 6);
-    const extendedLen = targetIndex + trailing + 1;
-    const extended = Array.from({ length: extendedLen }, (_, i) => items[i % items.length]!);
-
-    setSliderItems(extended);
-    setSliderAnimate(false);
-    setSliderOffset(sliderOffsetForIndex(0));
-
-    // Two rAFs: the first commits the "snapped to start, no transition" frame, the second flips the
-    // transition on and moves the target offset — guarantees the browser paints the reset before sliding.
-    rafRef.current = window.requestAnimationFrame(() => {
-      rafRef.current = window.requestAnimationFrame(() => {
-        setSliderAnimate(true);
-        setSliderOffset(sliderOffsetForIndex(targetIndex));
-      });
-    });
-
-    timeoutRef.current = window.setTimeout(() => {
-      setSpinning(false);
-      setActiveKey(winner.key);
-    }, SLIDE_DURATION_MS + 80);
+  function onGridSettled() {
+    setSpinning(false);
+    setActiveKey(pendingWinnerKeyRef.current);
   }
 
   function spinAgain() {
@@ -384,15 +330,13 @@ export function RouletteModal({ open, onClose }: RouletteModalProps) {
   }
 
   function backToChoose() {
-    clearSpinTimer();
+    pendingWinnerKeyRef.current = null;
     setPhase("choose");
     setPool(null);
     setActiveKey(null);
     setSpinning(false);
     setError(null);
-    setSliderItems([]);
-    setSliderOffset(0);
-    setSliderAnimate(false);
+    setGridItems([]);
   }
 
   const upNextCount = watchingQ.data?.length ?? null;
@@ -411,7 +355,7 @@ export function RouletteModal({ open, onClose }: RouletteModalProps) {
     <AnimatePresence>
       {open ? (
         <motion.div
-          className="fixed inset-0 z-[240] flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]"
+          className="fixed inset-0 z-[240] flex items-center justify-center bg-black/70 p-2 backdrop-blur-[2px]"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -426,22 +370,94 @@ export function RouletteModal({ open, onClose }: RouletteModalProps) {
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.97, y: 6 }}
             transition={{ type: "spring", damping: 28, stiffness: 320 }}
-            className="flex w-full max-w-[780px] flex-col rounded-2xl border border-pitflix-primary/25 bg-pitflix-surface shadow-2xl shadow-black/70 ring-1 ring-white/5"
+            className={cn(
+              "flex max-h-[calc(100vh-1rem)] w-full flex-col rounded-2xl border border-pitflix-primary/25 bg-pitflix-surface shadow-2xl shadow-black/70 ring-1 ring-white/5",
+              // Rolling gets a definite height so the grid can size its tiles to fit (no scrolling).
+              phase === "rolling" ? "h-[calc(100vh-1rem)] max-w-[calc(100vw-1rem)]" : "max-w-[780px]",
+            )}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="border-b border-pitflix-card px-7 py-5">
-              <h2 id="roulette-dialog-title" className="flex items-center gap-2.5 text-2xl font-semibold text-white">
-                <Dices className="h-7 w-7 text-pitflix-primary" />
-                Roulette
-              </h2>
-              <p className="mt-1.5 text-base leading-relaxed text-pitflix-muted">
-                {phase === "choose"
-                  ? "Can't decide what to watch? Pick one or more sources and let Pitflix choose for you."
-                  : spinning
-                    ? "Spinning…"
-                    : "Here's what it landed on."}
-              </p>
-            </div>
+            {phase === "rolling" ? (
+              // One slim bar (title, result, actions) so the poster wall gets nearly the whole dialog.
+              <div className="flex shrink-0 items-center gap-3 border-b border-pitflix-card px-4 py-2.5">
+                <div className="min-w-0 shrink-0">
+                  <h2 id="roulette-dialog-title" className="flex items-center gap-2 text-lg font-semibold text-white">
+                    <Dices className="h-5 w-5 text-pitflix-primary" />
+                    Roulette
+                  </h2>
+                  <p className="text-[11px] text-pitflix-subtle">
+                    {spinning
+                      ? "Spinning…"
+                      : pool && pool.length > (shownCount || gridItems.length)
+                        ? `A random ${shownCount || gridItems.length} of ${pool.length.toLocaleString()} titles`
+                        : "Here's what it landed on."}
+                  </p>
+                </div>
+                <div className="flex min-w-0 flex-1 justify-center">
+                  {landed ? (
+                    <motion.div
+                      key={landed.key}
+                      initial={{ opacity: 0, y: -6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.28, ease: "easeOut" }}
+                      className="flex min-w-0 max-w-[560px] flex-1 items-center gap-3 rounded-xl border border-pitflix-primary/40 bg-pitflix-primary/10 py-1.5 pl-1.5 pr-1.5"
+                    >
+                      <div className="h-12 w-8 shrink-0 overflow-hidden rounded bg-pitflix-card ring-1 ring-white/10">
+                        <MediaImage
+                          src={toPosterSrc(landed.posterUrl ?? undefined, POSTER_WIDTHS.thumb)}
+                          alt=""
+                          className="h-full w-full"
+                          imgClassName="h-full w-full object-cover"
+                          fallbackText={landed.title.slice(0, 3)}
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-semibold text-white">{landed.title}</p>
+                        {landed.subtitle ? <p className="truncate text-xs text-pitflix-subtle">{landed.subtitle}</p> : null}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          landed.goTo();
+                          onClose();
+                        }}
+                        className="flex shrink-0 items-center gap-1.5 rounded-lg bg-pitflix-primary px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-pitflix-light"
+                      >
+                        <Play className="h-3.5 w-3.5 fill-white" />
+                        Watch
+                      </button>
+                    </motion.div>
+                  ) : null}
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button type="button" disabled={spinning} onClick={backToChoose} className="flex items-center gap-1.5 rounded-lg border border-pitflix-card bg-pitflix-bg px-3 py-2 text-sm font-medium text-pitflix-muted transition-colors hover:border-pitflix-primary/40 hover:text-white disabled:cursor-not-allowed disabled:opacity-50">
+                    <ArrowLeft className="h-4 w-4" />
+                    Sources
+                  </button>
+                  <button type="button" disabled={spinning} onClick={spinAgain} className="flex items-center gap-1.5 rounded-lg border border-pitflix-card bg-pitflix-bg px-3 py-2 text-sm font-medium text-pitflix-muted transition-colors hover:border-pitflix-primary/40 hover:text-white disabled:cursor-not-allowed disabled:opacity-50">
+                    <RotateCcw className="h-4 w-4" />
+                    Spin again
+                  </button>
+                  <button type="button" disabled={spinning} onClick={onClose} className="rounded-lg border border-pitflix-card bg-pitflix-bg px-3 py-2 text-sm font-medium text-pitflix-muted transition-colors hover:border-pitflix-primary/40 hover:text-white disabled:cursor-not-allowed disabled:opacity-50">
+                    Close
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="border-b border-pitflix-card px-7 py-5">
+                <h2 id="roulette-dialog-title" className="flex items-center gap-2.5 text-2xl font-semibold text-white">
+                  <Dices className="h-7 w-7 text-pitflix-primary" />
+                  Roulette
+                </h2>
+                <p className="mt-1.5 text-base leading-relaxed text-pitflix-muted">
+                  {phase === "choose"
+                    ? "Can't decide what to watch? Pick one or more sources and let Pitflix choose for you."
+                    : spinning
+                      ? "Spinning…"
+                      : "Here's what it landed on."}
+                </p>
+              </div>
+            )}
 
             {phase === "choose" ? (
               <div className="space-y-5 px-7 py-5">
@@ -611,131 +627,57 @@ export function RouletteModal({ open, onClose }: RouletteModalProps) {
                 {error ? <p className="text-center text-xs text-red-300">{error}</p> : null}
               </div>
             ) : (
-              <div className="flex flex-col items-center px-7 py-6">
-                {landed ? (
-                  <div className="mb-5 flex w-full items-center gap-4 rounded-xl border border-pitflix-primary/40 bg-pitflix-primary/10 px-4 py-3.5">
-                    <div className="h-20 w-14 shrink-0 overflow-hidden rounded-md bg-pitflix-card ring-1 ring-white/10">
-                      <MediaImage
-                        src={toPosterSrc(landed.posterUrl ?? undefined, POSTER_WIDTHS.thumb)}
-                        alt=""
-                        className="h-full w-full"
-                        imgClassName="h-full w-full object-cover"
-                        fallbackText={landed.title.slice(0, 3)}
-                      />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-lg font-semibold text-white">{landed.title}</p>
-                      {landed.subtitle ? <p className="truncate text-sm text-pitflix-subtle">{landed.subtitle}</p> : null}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        landed.goTo();
-                        onClose();
-                      }}
-                      className="flex shrink-0 items-center gap-2 rounded-lg bg-pitflix-primary px-5 py-3 text-base font-semibold text-white transition-colors hover:bg-pitflix-light"
-                    >
-                      <Play className="h-4 w-4 fill-white" />
-                      Watch
-                    </button>
-                  </div>
-                ) : (
-                  <div className="mb-5 h-[4.75rem] w-full" />
-                )}
-
-                {/* Slot-machine style reel — slides through the pool and decelerates onto the winner. */}
-                <div
-                  className="relative mx-auto overflow-hidden rounded-xl bg-black/30 ring-1 ring-white/10"
-                  style={{ width: SLIDER_VIEWPORT_W, height: SLIDER_ITEM_H + 20 }}
-                >
-                  {/* Center landing marker */}
-                  <div
-                    className={cn(
-                      "pointer-events-none absolute top-1/2 z-20 -translate-y-1/2 rounded-lg ring-2 transition-colors duration-200",
-                      spinning ? "ring-white/30" : "ring-pitflix-primary shadow-[0_0_24px_rgba(139,92,246,0.55)]",
-                    )}
-                    style={{ left: SLIDER_CENTER_OFFSET - 3, width: SLIDER_ITEM_W + 6, height: SLIDER_ITEM_H + 6 }}
+              <div className="flex min-h-0 flex-1 flex-col p-1.5">
+                {/* Grid roulette — sized to fit, a frame chases round it and eases onto the winner. */}
+                <div className="flex min-h-0 flex-1 rounded-lg bg-black/25 p-1">
+                  <RouletteGrid
+                    onShownCount={setShownCount}
+                    tiles={gridItems.map((item) => {
+                      const src = toPosterSrc(item.posterUrl ?? undefined, POSTER_WIDTHS.thumb);
+                      return {
+                        key: item.key,
+                        label: item.title,
+                        preloadUrl: src,
+                        render: () => (
+                          <MediaImage
+                            src={src}
+                            alt=""
+                            className="h-full w-full"
+                            imgClassName="h-full w-full object-cover"
+                            fallbackText={item.title.slice(0, 3)}
+                          />
+                        ),
+                      };
+                    })}
+                    winnerPos={gridWinnerPos}
+                    spinId={spinId}
+                    aspect={2 / 3}
+                    onSettled={onGridSettled}
                   />
-                  {/* Edge fades so the reel reads as continuous, not clipped */}
-                  <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-20 bg-gradient-to-r from-pitflix-surface to-transparent" />
-                  <div className="pointer-events-none absolute inset-y-0 right-0 z-10 w-20 bg-gradient-to-l from-pitflix-surface to-transparent" />
-
-                  <div
-                    className="flex h-full items-center"
-                    style={{
-                      transform: `translateX(${sliderOffset}px)`,
-                      transition: sliderAnimate ? `transform ${SLIDE_DURATION_MS}ms cubic-bezier(0.1,0.7,0.15,1)` : "none",
-                      gap: SLIDER_GAP,
-                    }}
-                  >
-                    {sliderItems.map((item, i) => (
-                      <div
-                        key={`${item.key}-${i}`}
-                        className="shrink-0 overflow-hidden rounded-lg bg-pitflix-card"
-                        style={{ width: SLIDER_ITEM_W, height: SLIDER_ITEM_H }}
-                      >
-                        <MediaImage
-                          src={toPosterSrc(item.posterUrl ?? undefined, POSTER_WIDTHS.thumb)}
-                          alt=""
-                          className="h-full w-full"
-                          imgClassName="h-full w-full object-cover"
-                          fallbackText={item.title.slice(0, 3)}
-                        />
-                      </div>
-                    ))}
-                  </div>
                 </div>
               </div>
             )}
 
-            <div className="flex items-center justify-between gap-2 border-t border-pitflix-card px-7 py-5">
-              {phase === "rolling" ? (
+            {phase === "choose" ? (
+              <div className="flex items-center justify-end gap-2.5 border-t border-pitflix-card px-7 py-5">
                 <button
                   type="button"
-                  disabled={spinning}
-                  onClick={backToChoose}
-                  className="flex items-center gap-2 rounded-lg border border-pitflix-card bg-pitflix-bg px-4 py-3 text-base font-medium text-pitflix-muted transition-colors hover:border-pitflix-primary/40 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <ArrowLeft className="h-5 w-5" />
-                  Sources
-                </button>
-              ) : (
-                <span />
-              )}
-
-              <div className="flex gap-2.5">
-                {phase === "rolling" ? (
-                  <button
-                    type="button"
-                    disabled={spinning}
-                    onClick={spinAgain}
-                    className="flex items-center gap-2 rounded-lg border border-pitflix-card bg-pitflix-bg px-4 py-3 text-base font-medium text-pitflix-muted transition-colors hover:border-pitflix-primary/40 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <RotateCcw className="h-5 w-5" />
-                    Spin again
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  disabled={spinning}
-                  className="rounded-lg border border-pitflix-card bg-pitflix-bg px-5 py-3 text-base font-medium text-pitflix-muted transition-colors hover:border-pitflix-primary/40 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+                  className="rounded-lg border border-pitflix-card bg-pitflix-bg px-5 py-3 text-base font-medium text-pitflix-muted transition-colors hover:border-pitflix-primary/40 hover:text-white"
                   onClick={onClose}
                 >
-                  {phase === "choose" ? "Cancel" : "Close"}
+                  Cancel
                 </button>
-                {phase === "choose" ? (
-                  <button
-                    type="button"
-                    disabled={!anySourceSelected || buildingPool}
-                    onClick={() => void startRoll()}
-                    className="flex items-center gap-2 rounded-lg bg-pitflix-primary px-5 py-3 text-base font-semibold text-white transition-colors hover:bg-pitflix-light disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <Dices className="h-5 w-5" />
-                    {buildingPool ? "Loading…" : "Spin"}
-                  </button>
-                ) : null}
+                <button
+                  type="button"
+                  disabled={!anySourceSelected || buildingPool}
+                  onClick={() => void startRoll()}
+                  className="flex items-center gap-2 rounded-lg bg-pitflix-primary px-5 py-3 text-base font-semibold text-white transition-colors hover:bg-pitflix-light disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Dices className="h-5 w-5" />
+                  {buildingPool ? "Loading…" : "Spin"}
+                </button>
               </div>
-            </div>
+            ) : null}
           </motion.div>
         </motion.div>
       ) : null}

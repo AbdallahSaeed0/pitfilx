@@ -141,10 +141,12 @@ builder.Services.AddHttpClient("StremioAddon", client =>
 {
     client.Timeout = TimeSpan.FromSeconds(25);
     client.MaxResponseContentBufferSize = 2 * 1024 * 1024;
-}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
 {
     AllowAutoRedirect = false,
     AutomaticDecompression = DecompressionMethods.All,
+    // Torrentio/Comet sit on a Cloudflare range some ISPs block — fall back to other edge IPs.
+    ConnectCallback = CloudflareFallbackConnector.ConnectAsync,
 });
 builder.Services.AddScoped<ImdbParentsGuideService>();
 builder.Services.AddHostedService<ParentsGuidePrewarmHostedService>();
@@ -155,7 +157,22 @@ builder.Services.AddSingleton<ImdbDatasetService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ImdbDatasetService>());
 builder.Services.AddSingleton<OfflineLibraryPreloadService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<OfflineLibraryPreloadService>());
-builder.Services.AddSingleton<IAwardsDataProvider, FileAwardsDataProvider>();
+// Extra award groups from Next Best Picture's Awards Database — fetched only when a season is opened,
+// kept on disk, refreshed in the background at most every 12 h (their terms: personal use, no copying
+// the database). See NextBestPictureAwardsSource.
+builder.Services.AddHttpClient(NextBestPictureAwardsSource.HttpClientName, c =>
+{
+    c.BaseAddress = new Uri(NextBestPictureAwardsSource.SiteUrl);
+    c.Timeout = TimeSpan.FromSeconds(20);
+    c.DefaultRequestHeaders.Add("User-Agent", "Pitflix/1.0 (personal media app)");
+    c.DefaultRequestHeaders.Add("Accept", "application/json");
+})
+.AddHttpMessageHandler(() => new PersistentHttpCacheHandler(
+    Path.Combine(Path.GetDirectoryName(LibraryPaths.DatabaseFilePath)!, "nextbestpicture-cache.db"),
+    "awards.nextbestpicture.com", freshFor: TimeSpan.FromHours(12), networkTimeout: TimeSpan.FromSeconds(20)));
+builder.Services.AddSingleton<NextBestPictureAwardsSource>();
+builder.Services.AddSingleton<FileAwardsDataProvider>();
+builder.Services.AddSingleton<IAwardsDataProvider, CompositeAwardsDataProvider>();
 builder.Services.AddScoped<AwardNomineeCacheRepository>();
 builder.Services.AddSingleton<AwardsService>();
 builder.Services.AddSingleton<AwardsCachePreloadCoordinator>();

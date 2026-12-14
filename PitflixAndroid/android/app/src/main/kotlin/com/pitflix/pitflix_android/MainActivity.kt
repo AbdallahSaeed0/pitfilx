@@ -58,6 +58,13 @@ class MainActivity : FlutterActivity() {
     private var pendingRenameName: String? = null
     private var pendingResult: MethodChannel.Result? = null
 
+    // "Move to folder" (My Device select mode) — same consent flow as rename,
+    // but for a batch of uris and a MediaStore RELATIVE_PATH update.
+    private val moveRequestCode = 9002
+    private var pendingMoveUris: List<Uri>? = null
+    private var pendingMovePath: String? = null
+    private var pendingMoveResult: MethodChannel.Result? = null
+
     // ── Picture-in-Picture (My Device player) ─────────────────────────────
     private val pipChannel = "pitflix.dev/pip"
     private val pipEventsChannel = "pitflix.dev/pip_events"
@@ -94,6 +101,10 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, mediaStoreEditChannel)
             .setMethodCallHandler { call, result ->
+                if (call.method == "moveVideos") {
+                    handleMoveVideos(call.argument<List<Number>>("mediaIds"), call.argument<String>("relativePath"), result)
+                    return@setMethodCallHandler
+                }
                 if (call.method != "renameVideo") {
                     result.notImplemented()
                     return@setMethodCallHandler
@@ -269,8 +280,83 @@ class MainActivity : FlutterActivity() {
         startIntentSenderForResult(intentSender, renameRequestCode, null, 0, 0, 0)
     }
 
+    private fun handleMoveVideos(ids: List<Number>?, relativePath: String?, result: MethodChannel.Result) {
+        if (ids.isNullOrEmpty() || relativePath.isNullOrBlank()) {
+            result.error("bad_args", "mediaIds and relativePath are required", null)
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            // RELATIVE_PATH only exists on API 29+.
+            result.error("unsupported", "Moving videos needs Android 10 or newer", null)
+            return
+        }
+        val path = if (relativePath.endsWith("/")) relativePath else "$relativePath/"
+        val uris = ids.map {
+            ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, it.toLong())
+        }
+        attemptMove(uris, path, result, allowConsent = true)
+    }
+
+    private fun attemptMove(uris: List<Uri>, relativePath: String, result: MethodChannel.Result, allowConsent: Boolean) {
+        try {
+            var moved = 0
+            for (uri in uris) {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                }
+                moved += contentResolver.update(uri, values, null, null)
+            }
+            result.success(moved)
+        } catch (e: RecoverableSecurityException) {
+            if (!allowConsent) {
+                result.error("move_failed", e.message, null)
+                return
+            }
+            // API 29 — consent is per file; after each grant the whole batch is
+            // retried (already-moved rows just update to the same path again).
+            requestWriteAccessThenMove(uris, relativePath, result, e.userAction.actionIntent.intentSender)
+        } catch (e: SecurityException) {
+            if (allowConsent && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val pendingIntent = MediaStore.createWriteRequest(contentResolver, uris)
+                requestWriteAccessThenMove(uris, relativePath, result, pendingIntent.intentSender)
+            } else {
+                result.error("move_failed", e.message, null)
+            }
+        } catch (e: Exception) {
+            result.error("move_failed", e.message, null)
+        }
+    }
+
+    private fun requestWriteAccessThenMove(
+        uris: List<Uri>,
+        relativePath: String,
+        result: MethodChannel.Result,
+        intentSender: IntentSender
+    ) {
+        pendingMoveUris = uris
+        pendingMovePath = relativePath
+        pendingMoveResult = result
+        startIntentSenderForResult(intentSender, moveRequestCode, null, 0, 0, 0)
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == moveRequestCode) {
+            val uris = pendingMoveUris
+            val path = pendingMovePath
+            val result = pendingMoveResult
+            pendingMoveUris = null
+            pendingMovePath = null
+            pendingMoveResult = null
+            if (resultCode == Activity.RESULT_OK && uris != null && path != null && result != null) {
+                // On API 30+ the grant covers the whole batch, so one retry
+                // without asking again; on 29 each file may need its own prompt.
+                attemptMove(uris, path, result, allowConsent = Build.VERSION.SDK_INT < Build.VERSION_CODES.R)
+            } else {
+                result?.error("move_cancelled", "User denied move permission", null)
+            }
+            return
+        }
         if (requestCode != renameRequestCode) return
         val uri = pendingRenameUri
         val name = pendingRenameName

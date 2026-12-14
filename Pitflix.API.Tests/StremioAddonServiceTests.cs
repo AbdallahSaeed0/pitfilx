@@ -38,7 +38,21 @@ public sealed class StremioAddonServiceTests
                 StremioAddonService.DefaultCometManifestUrl,
                 out var uri,
                 out var error));
-        Assert.Equal("comet.stremio.ru", uri!.Host);
+        Assert.Equal("comet.feels.legal", uri!.Host);
+        Assert.Null(error);
+    }
+
+    [Theory]
+    [InlineData(nameof(StremioAddonService.DefaultMediaFusionManifestUrl), "mediafusionfortheweebs.midnightignite.me")]
+    [InlineData(nameof(StremioAddonService.DefaultMagnetioManifestUrl), "magnetio.peterdsp.dev")]
+    public void AdditionalProviderDefaults_AreValidPublicManifestUrls(string propertyName, string expectedHost)
+    {
+        var manifestUrl = propertyName == nameof(StremioAddonService.DefaultMediaFusionManifestUrl)
+            ? StremioAddonService.DefaultMediaFusionManifestUrl
+            : StremioAddonService.DefaultMagnetioManifestUrl;
+
+        Assert.True(StremioAddonService.TryValidatePublicHttpsUrl(manifestUrl, out var uri, out var error));
+        Assert.Equal(expectedHost, uri!.Host);
         Assert.Null(error);
     }
 
@@ -157,6 +171,71 @@ public sealed class StremioAddonServiceTests
         Assert.Empty(result);
     }
 
+    [Fact]
+    public async Task GetStreamsAsync_UsesMediaFusionFilenameAndTrackers()
+    {
+        const string payload =
+            """
+            {
+              "streams": [{
+                "name": "MediaFusion | Midnight 2160p",
+                "description": "BluRay REMUX HEVC HDR | 68.37 GB",
+                "infoHash": "bd25c3ccb27fd04219bc3b083ef976a1b47f57a6",
+                "sources": ["tracker:udp://tracker.example:80/announce"],
+                "behaviorHints": {
+                  "filename": "The.Matrix.1999.2160p.BluRay.REMUX.HEVC.HDR.mkv",
+                  "videoSize": 73413618673
+                }
+              }]
+            }
+            """;
+        var service = new StremioAddonService(
+            new FakeHttpClientFactory(new JsonHandler(payload)),
+            (_, _) => Task.FromResult(new[] { IPAddress.Parse("93.184.216.34") }));
+
+        var result = await service.GetStreamsAsync(
+            "https://example.com/config/manifest.json",
+            "movie",
+            "tt1234567",
+            CancellationToken.None);
+
+        var stream = Assert.Single(result);
+        Assert.Equal("The.Matrix.1999.2160p.BluRay.REMUX.HEVC.HDR.mkv", stream.Title);
+        Assert.Equal("4K", stream.Quality);
+        Assert.Contains("tracker.example", Uri.UnescapeDataString(stream.MagnetLink));
+        Assert.Contains("Remux", stream.Badges);
+    }
+
+    [Fact]
+    public async Task Meteor_MapsEpisodeHintsAndSkipsDonationLinks()
+    {
+        const string payload = """
+            {"streams":[
+              {"name":"Donate to Meteor","url":"https://example.com/donate"},
+              {"name":"[P2P] Meteor","fileIdx":0,"infoHash":"bd25c3ccb27fd04219bc3b083ef976a1b47f57a6",
+               "sources":["tracker:udp://tracker.example:80/announce"],
+               "behaviorHints":{"filename":"Example.S01E01.1080p.mkv","videoSize":2147483648,
+                                "folderSize":15478443807,"seeders":4}},
+              {"name":"Meteor","fileIdx":null,"infoHash":"ad25c3ccb27fd04219bc3b083ef976a1b47f57a6",
+               "behaviorHints":{"videoSize":null,"seeders":null}}
+            ]}
+            """;
+        var manifest = StremioAddonService.DefaultMeteorManifestUrl;
+        var expected = manifest.Replace("manifest.json", "stream/series/tt1234567%3A1%3A1.json");
+        var service = new StremioAddonService(
+            new FakeHttpClientFactory(new JsonHandler(payload, expected)),
+            (_, _) => Task.FromResult(new[] { IPAddress.Parse("93.184.216.34") }));
+
+        var rows = await service.GetStreamsAsync(manifest, "series", "tt1234567:1:1", CancellationToken.None);
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(0, rows[0].FileIndex);
+        Assert.Equal("Example.S01E01.1080p.mkv", rows[0].Title);
+        Assert.Equal("2 GB", rows[0].Size);
+        Assert.Contains("4 seeds", rows[0].Badges);
+        Assert.Contains("tracker.example", Uri.UnescapeDataString(rows[0].MagnetLink));
+        Assert.Null(rows[1].FileIndex);
+    }
+
     private sealed class FakeHttpClientFactory : IHttpClientFactory
     {
         private readonly HttpMessageHandler _handler;
@@ -173,8 +252,11 @@ public sealed class StremioAddonServiceTests
     {
         private readonly string _payload;
 
-        public JsonHandler(string payload)
+        private readonly string _expectedUri;
+
+        public JsonHandler(string payload, string expectedUri = "https://example.com/config/stream/movie/tt1234567.json")
         {
+            _expectedUri = expectedUri;
             _payload = payload;
         }
 
@@ -182,9 +264,7 @@ public sealed class StremioAddonServiceTests
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
-            Assert.Equal(
-                "https://example.com/config/stream/movie/tt1234567.json",
-                request.RequestUri!.AbsoluteUri);
+            Assert.Equal(_expectedUri, request.RequestUri!.AbsoluteUri);
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(_payload, Encoding.UTF8, "application/json"),

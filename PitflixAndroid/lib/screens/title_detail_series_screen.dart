@@ -91,6 +91,12 @@ class _TitleDetailSeriesScreenState extends State<TitleDetailSeriesScreen> {
           }
         });
         _mergeWatchedEpisodes(full.seasons);
+        // Home's Up Next / Currently Watching hand over summary items with a
+        // 0 TMDB rating, which left this page with no ratings at all — fetch
+        // again now that the real score is known.
+        if (widget.title.rating <= 0 && full.rating > 0) {
+          _loadRatings(full.rating);
+        }
       });
     } else {
       _mergeWatchedEpisodes(widget.title.seasons);
@@ -98,14 +104,18 @@ class _TitleDetailSeriesScreenState extends State<TitleDetailSeriesScreen> {
     if (widget.title.tmdbId != null) {
       _loadFavorite();
       _loadCustomArtwork();
-      RatingsService.fetch(
-        widget.title.tmdbId!,
-        TitleKind.show,
-        widget.title.rating,
-      ).then((data) {
-        if (mounted) setState(() => _ratings = data);
-      });
+      _loadRatings(widget.title.rating);
     }
+  }
+
+  void _loadRatings(double tmdbRating) {
+    RatingsService.fetch(
+      widget.title.tmdbId!,
+      TitleKind.show,
+      tmdbRating,
+    ).then((data) {
+      if (mounted) setState(() => _ratings = data);
+    });
   }
 
   Future<void> _loadCustomArtwork() async {
@@ -394,6 +404,7 @@ class _TitleDetailSeriesScreenState extends State<TitleDetailSeriesScreen> {
               gradientSeed: t.gradientSeed,
               imageUrl: TmdbService.backdropUrl(t.backdropPath),
               posterUrl: TmdbService.posterUrl(t.posterPath),
+              progress: _overallProgress(seasons),
               isFavorite: _isFavorite,
               onFavoriteToggled: _toggleFavorite,
               onMorePressed: () => showTitleActionsSheet(
@@ -456,9 +467,50 @@ class _TitleDetailSeriesScreenState extends State<TitleDetailSeriesScreen> {
     );
   }
 
+  /// Watched / total across every season; null when there are no episodes
+  /// (hides the header's progress bar).
+  double? _overallProgress(List<Season> seasons) {
+    final total = seasons.fold<int>(0, (n, s) => n + s.episodes.length);
+    if (total == 0) return null;
+    final watched = seasons.fold<int>(0, (n, s) => n + s.watchedCount);
+    return watched / total;
+  }
+
+  Future<void> _openEpisodeSheet(TitleItem t, Season season, Episode ep) async {
+    final updated = await showEpisodeActionsSheet(
+      context,
+      episode: ep,
+      label: 'S${season.number} · E${ep.number}',
+      cast: t.cast,
+    );
+    if (updated != null) {
+      SessionStatsStore.logRating(updated.rating, null, isShow: true);
+      SessionStatsStore.logReaction(updated.reaction, isShow: true);
+      _logEpisodeActivity(updated);
+      _onEpisodeUpdated(season, updated);
+    }
+  }
+
+  void _toggleEpisodeWatched(Season season, Episode ep) {
+    if (ep.watched) {
+      // _onEpisodeUpdated persists the change (watched flag differs).
+      _onEpisodeUpdated(season, ep.copyWith(watched: false));
+    } else {
+      _markEpisodeWatched(season, ep);
+    }
+  }
+
   Widget _buildEpisodesTab(TitleItem t, List<Season> seasons) {
     final unreleased = t.isUnreleased;
     final next = unreleased ? null : _findNextUnwatched(seasons);
+    final total = seasons.fold<int>(0, (n, s) => n + s.episodes.length);
+    final watched = seasons.fold<int>(0, (n, s) => n + s.watchedCount);
+    final selected = seasons.isEmpty
+        ? null
+        : seasons.firstWhere(
+            (s) => s.number == _expandedSeason,
+            orElse: () => seasons.first,
+          );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -468,7 +520,7 @@ class _TitleDetailSeriesScreenState extends State<TitleDetailSeriesScreen> {
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
               color: AppColors.bgCard,
-              borderRadius: BorderRadius.circular(AppSpacing.cardRadiusMin),
+              borderRadius: BorderRadius.circular(AppSpacing.cardRadiusMax),
             ),
             child: Text(
               'COMING SOON',
@@ -482,68 +534,69 @@ class _TitleDetailSeriesScreenState extends State<TitleDetailSeriesScreen> {
           ),
           const SizedBox(height: 18),
         ],
-        if (next != null) ...[
-          _ContinueTrackingCard(
-            episodeLabel:
-                'S${next.season.number} · E${next.episode.number} — ${next.episode.title}',
-            durationLabel: '${next.episode.durationMinutes} min',
-            onTap: () async {
-              final updated = await showEpisodeActionsSheet(
-                context,
-                episode: next.episode,
-                label: 'S${next.season.number} · E${next.episode.number}',
-                cast: t.cast,
-              );
-              if (updated != null) {
-                SessionStatsStore.logRating(updated.rating, null, isShow: true);
-                SessionStatsStore.logReaction(updated.reaction, isShow: true);
-                _logEpisodeActivity(updated);
-                _onEpisodeUpdated(next.season, updated);
-              }
-            },
-            onMarkWatched: () => _markEpisodeWatched(next.season, next.episode),
-          ),
-          const SizedBox(height: 18),
+        if (!unreleased && total > 0) ...[
+          _ProgressSummary(watched: watched, total: total),
+          const SizedBox(height: 12),
         ],
-        for (final season in seasons)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: _SeasonCard(
-              season: season,
-              expanded: _expandedSeason == season.number,
-              onToggle: () => setState(() {
-                _expandedSeason = _expandedSeason == season.number
-                    ? null
-                    : season.number;
-              }),
-              onEpisodeTap: unreleased
-                  ? null
-                  : (ep) async {
-                      final updated = await showEpisodeActionsSheet(
-                        context,
-                        episode: ep,
-                        label: 'S${season.number} · E${ep.number}',
-                        cast: t.cast,
-                      );
-                      if (updated != null) {
-                        SessionStatsStore.logRating(
-                          updated.rating,
-                          null,
-                          isShow: true,
-                        );
-                        SessionStatsStore.logReaction(
-                          updated.reaction,
-                          isShow: true,
-                        );
-                        _logEpisodeActivity(updated);
-                        _onEpisodeUpdated(season, updated);
-                      }
-                    },
-              onMarkAllWatched: unreleased || season.isComplete
-                  ? null
-                  : () => _markSeasonWatched(season),
+        if (next != null) ...[
+          _NextEpisodeActions(
+            label: 'S${next.season.number} E${next.episode.number}',
+            episodeTitle: next.episode.title,
+            onMarkWatched: () => _markEpisodeWatched(next.season, next.episode),
+            onDetails: () => _openEpisodeSheet(t, next.season, next.episode),
+          ),
+          const SizedBox(height: 22),
+        ],
+        if (seasons.length > 1) ...[
+          SizedBox(
+            height: 40,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: seasons.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (context, i) {
+                final season = seasons[i];
+                return _SeasonChip(
+                  season: season,
+                  selected: season.number == selected?.number,
+                  onTap: () =>
+                      setState(() => _expandedSeason = season.number),
+                );
+              },
             ),
           ),
+          const SizedBox(height: 14),
+        ],
+        if (selected != null) ...[
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '${selected.name} · ${selected.watchedCount} of ${selected.episodes.length} watched',
+                  style: AppTextStyles.dmSans(
+                    fontSize: 13,
+                    color: AppColors.textMuted,
+                  ),
+                ),
+              ),
+              if (!unreleased && !selected.isComplete)
+                _MarkAllButton(onTap: () => _markSeasonWatched(selected)),
+            ],
+          ),
+          const SizedBox(height: 8),
+          for (final ep in selected.episodes)
+            _EpisodeRow(
+              episode: ep,
+              isNext:
+                  next != null &&
+                  next.season.number == selected.number &&
+                  next.episode.number == ep.number,
+              onTap: unreleased ? null : () => _openEpisodeSheet(t, selected, ep),
+              onToggleWatched: unreleased
+                  ? null
+                  : () => _toggleEpisodeWatched(selected, ep),
+            ),
+        ],
       ],
     );
   }
@@ -628,205 +681,225 @@ void _openActor(BuildContext context, CastMember member) {
   );
 }
 
-class _ContinueTrackingCard extends StatefulWidget {
-  final String episodeLabel;
-  final String durationLabel;
-  final VoidCallback onTap;
-  final VoidCallback onMarkWatched;
+class _ProgressSummary extends StatelessWidget {
+  final int watched;
+  final int total;
 
-  const _ContinueTrackingCard({
-    required this.episodeLabel,
-    required this.durationLabel,
-    required this.onTap,
-    required this.onMarkWatched,
-  });
-
-  @override
-  State<_ContinueTrackingCard> createState() => _ContinueTrackingCardState();
-}
-
-class _ContinueTrackingCardState extends State<_ContinueTrackingCard> {
-  bool _marking = false;
-
-  Future<void> _handleMark() async {
-    setState(() => _marking = true);
-    widget.onMarkWatched();
-    if (mounted) setState(() => _marking = false);
-  }
+  const _ProgressSummary({required this.watched, required this.total});
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      onTap: widget.onTap,
-      borderRadius: BorderRadius.circular(AppSpacing.cardRadiusMin),
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: AppColors.bgCard,
-          borderRadius: BorderRadius.circular(AppSpacing.cardRadiusMin),
-        ),
-        child: Row(
+    final fraction = total == 0 ? 0.0 : (watched / total).clamp(0.0, 1.0);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
           children: [
-            Container(
-              width: 52,
-              height: 52,
-              decoration: BoxDecoration(
-                gradient: PosterGradients.of(1),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              alignment: Alignment.center,
-              child: const Icon(
-                Icons.play_arrow_rounded,
-                color: AppColors.accent,
-                size: 18,
+            Expanded(
+              child: Text(
+                'Your progress',
+                style: AppTextStyles.dmSans(
+                  fontSize: 13,
+                  color: AppColors.textMuted,
+                ),
               ),
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+            Text.rich(
+              TextSpan(
                 children: [
-                  Text(
-                    'CONTINUE TRACKING',
-                    style: AppTextStyles.sectionLabel(),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    widget.episodeLabel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  TextSpan(
+                    text: '$watched',
                     style: AppTextStyles.dmSans(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
-                  Text(
-                    widget.durationLabel,
+                  TextSpan(
+                    text: ' of $total watched',
                     style: AppTextStyles.dmSans(
-                      fontSize: 11,
-                      color: Colors.white.withValues(alpha: 0.45),
+                      fontSize: 13,
+                      color: AppColors.textMuted,
                     ),
                   ),
                 ],
               ),
             ),
-            const SizedBox(width: 8),
-            GestureDetector(
-              onTap: _marking ? null : _handleMark,
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 8,
-                ),
-                decoration: BoxDecoration(
-                  color: AppColors.buttonPurple,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: _marking
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: AppColors.textPrimary,
-                        ),
-                      )
-                    : Text(
-                        'Mark',
-                        style: AppTextStyles.dmSans(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.textPrimary,
-                        ),
-                      ),
-              ),
-            ),
           ],
         ),
-      ),
+        const SizedBox(height: 8),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(3),
+          child: LinearProgressIndicator(
+            value: fraction,
+            minHeight: 6,
+            backgroundColor: AppColors.progressTrack,
+            valueColor: const AlwaysStoppedAnimation(AppColors.brand),
+          ),
+        ),
+      ],
     );
   }
 }
 
-class _SeasonCard extends StatelessWidget {
+/// Primary "Mark S2 E5 watched" + a details button (rate/react/rewatch via
+/// the episode sheet). Tracking only: this app never plays library titles.
+class _NextEpisodeActions extends StatefulWidget {
+  final String label;
+  final String episodeTitle;
+  final Future<void> Function() onMarkWatched;
+  final VoidCallback onDetails;
+
+  const _NextEpisodeActions({
+    required this.label,
+    required this.episodeTitle,
+    required this.onMarkWatched,
+    required this.onDetails,
+  });
+
+  @override
+  State<_NextEpisodeActions> createState() => _NextEpisodeActionsState();
+}
+
+class _NextEpisodeActionsState extends State<_NextEpisodeActions> {
+  bool _marking = false;
+
+  Future<void> _handleMark() async {
+    setState(() => _marking = true);
+    try {
+      await widget.onMarkWatched();
+    } finally {
+      if (mounted) setState(() => _marking = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: SizedBox(
+                height: 50,
+                child: FilledButton.icon(
+                  onPressed: _marking ? null : _handleMark,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppColors.brand,
+                    foregroundColor: AppColors.textPrimary,
+                    disabledBackgroundColor: AppColors.brand.withValues(
+                      alpha: 0.5,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    textStyle: AppTextStyles.dmSans(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  icon: _marking
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: AppColors.textPrimary,
+                          ),
+                        )
+                      : const Icon(Icons.check_rounded, size: 20),
+                  label: Text('Mark ${widget.label} watched'),
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Material(
+              color: AppColors.bgRaised,
+              borderRadius: BorderRadius.circular(14),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(14),
+                onTap: widget.onDetails,
+                child: const SizedBox(
+                  width: 50,
+                  height: 50,
+                  child: Icon(
+                    Icons.star_outline_rounded,
+                    color: AppColors.textPrimary,
+                    semanticLabel: 'Rate or review this episode',
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'Up next: ${widget.episodeTitle}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: AppTextStyles.dmSans(fontSize: 13, color: AppColors.textMuted),
+        ),
+      ],
+    );
+  }
+}
+
+class _SeasonChip extends StatelessWidget {
   final Season season;
-  final bool expanded;
-  final VoidCallback onToggle;
-  final ValueChanged<Episode>? onEpisodeTap;
+  final bool selected;
+  final VoidCallback onTap;
 
-  /// Null hides the "Mark All" action (season is already complete).
-  final VoidCallback? onMarkAllWatched;
-
-  const _SeasonCard({
+  const _SeasonChip({
     required this.season,
-    required this.expanded,
-    required this.onToggle,
-    required this.onEpisodeTap,
-    this.onMarkAllWatched,
+    required this.selected,
+    required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(AppSpacing.cardRadiusMin),
-      child: DecoratedBox(
-        decoration: const BoxDecoration(color: AppColors.bgCard),
-        child: Column(
-          children: [
-            InkWell(
-              onTap: onToggle,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 14,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                season.name,
-                                style: AppTextStyles.dmSans(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                '${season.watchedCount} of ${season.episodes.length} episodes',
-                                style: AppTextStyles.dmSans(
-                                  fontSize: 11,
-                                  color: Colors.white.withValues(alpha: 0.4),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        if (onMarkAllWatched != null) ...[
-                          _MarkAllButton(onTap: onMarkAllWatched!),
-                          const SizedBox(width: 10),
-                        ],
-                        _SeasonStatusIcon(season: season),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    _SeasonProgressBar(season: season),
-                  ],
+    final fg = selected ? AppColors.bgBase : const Color(0xFFD4D4D4);
+    final label = season.number == 0 ? 'Specials' : 'Season ${season.number}';
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          decoration: BoxDecoration(
+            color: selected ? AppColors.textPrimary : AppColors.bgRaised,
+            borderRadius: BorderRadius.circular(20),
+          ),
+          alignment: Alignment.center,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                label,
+                style: AppTextStyles.dmSans(
+                  fontSize: 14,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                  color: fg,
                 ),
               ),
-            ),
-            if (expanded)
-              for (final ep in season.episodes)
-                _EpisodeRow(
-                  episode: ep,
-                  onTap: onEpisodeTap == null ? null : () => onEpisodeTap!(ep),
+              if (season.isComplete && season.episodes.isNotEmpty) ...[
+                const SizedBox(width: 6),
+                Icon(
+                  Icons.check_rounded,
+                  size: 15,
+                  color: selected ? const Color(0xFF047857) : AppColors.success,
+                  semanticLabel: 'complete',
                 ),
-          ],
+              ] else if (season.isInProgress) ...[
+                const SizedBox(width: 6),
+                Text(
+                  '${season.watchedCount}/${season.episodes.length}',
+                  style: AppTextStyles.dmSans(fontSize: 12, color: fg),
+                ),
+              ],
+            ],
+          ),
         ),
       ),
     );
@@ -840,229 +913,201 @@ class _MarkAllButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-        decoration: BoxDecoration(
-          color: AppColors.avatarBg,
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: AppColors.borderInput),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.done_all, size: 12, color: AppColors.textMuted),
-            const SizedBox(width: 4),
-            Text(
-              'Mark All',
-              style: AppTextStyles.dmSans(
-                fontSize: 10,
-                fontWeight: FontWeight.w600,
-                color: AppColors.textMuted,
-              ),
-            ),
-          ],
-        ),
+    return TextButton.icon(
+      onPressed: onTap,
+      style: TextButton.styleFrom(
+        foregroundColor: AppColors.brandText,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        minimumSize: const Size(0, 40),
+        textStyle: AppTextStyles.dmSans(fontSize: 13, fontWeight: FontWeight.w600),
       ),
-    );
-  }
-}
-
-class _SeasonProgressBar extends StatelessWidget {
-  final Season season;
-
-  const _SeasonProgressBar({required this.season});
-
-  @override
-  Widget build(BuildContext context) {
-    final total = season.episodes.length;
-    final fraction = total == 0 ? 0.0 : season.watchedCount / total;
-    return Container(
-      height: 8,
-      clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        color: AppColors.progressTrack,
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: FractionallySizedBox(
-        alignment: Alignment.centerLeft,
-        widthFactor: fraction.clamp(0.0, 1.0),
-        child: const ColoredBox(color: AppColors.logoAccent),
-      ),
-    );
-  }
-}
-
-class _SeasonStatusIcon extends StatelessWidget {
-  final Season season;
-
-  const _SeasonStatusIcon({required this.season});
-
-  @override
-  Widget build(BuildContext context) {
-    if (season.isComplete) {
-      return Container(
-        width: 22,
-        height: 22,
-        decoration: BoxDecoration(
-          color: AppColors.successBg,
-          shape: BoxShape.circle,
-          border: Border.all(color: AppColors.success, width: 1.5),
-        ),
-        child: const Icon(Icons.check, size: 13, color: AppColors.success),
-      );
-    }
-    return Container(
-      width: 22,
-      height: 22,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        border: Border.all(color: AppColors.accent, width: 1.5),
-      ),
-      child: const Icon(Icons.check, size: 13, color: AppColors.accent),
+      icon: const Icon(Icons.done_all_rounded, size: 16),
+      label: const Text('Mark season'),
     );
   }
 }
 
 class _EpisodeRow extends StatelessWidget {
   final Episode episode;
+  final bool isNext;
   final VoidCallback? onTap;
 
-  const _EpisodeRow({required this.episode, required this.onTap});
+  /// Null hides the watched toggle (unreleased show).
+  final VoidCallback? onToggleWatched;
+
+  const _EpisodeRow({
+    required this.episode,
+    required this.onTap,
+    this.isNext = false,
+    this.onToggleWatched,
+  });
 
   @override
   Widget build(BuildContext context) {
     final watched = episode.watched;
     final stillUrl = TmdbService.stillUrl(episode.stillPath);
-    return InkWell(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: const BoxDecoration(
-          border: Border(top: BorderSide(color: AppColors.border)),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: SizedBox(
-                width: 128,
-                height: 72,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: PosterGradients.of(episode.number % 6),
-                      ),
-                    ),
-                    if (stillUrl != null)
-                      PitflixNetworkImage(
-                        stillUrl,
-                        fit: BoxFit.cover,
-                        errorBuilder: (context, error, stackTrace) =>
-                            const SizedBox.shrink(),
-                      ),
-                    Positioned(
-                      right: 5,
-                      bottom: 5,
-                      child: Container(
-                        width: 22,
-                        height: 22,
-                        decoration: BoxDecoration(
-                          color: watched
-                              ? AppColors.successBg
-                              : const Color(0x99000000),
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: watched
-                                ? AppColors.success
-                                : Colors.white.withValues(alpha: 0.7),
-                            width: 1.5,
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Material(
+        color: isNext ? AppColors.bgCard : Colors.transparent,
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(14),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+            child: Row(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: SizedBox(
+                    width: 120,
+                    height: 68,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: PosterGradients.of(episode.number % 6),
                           ),
                         ),
-                        child: watched
-                            ? const Icon(
-                                Icons.check,
-                                size: 12,
-                                color: AppColors.success,
-                              )
-                            : null,
-                      ),
+                        if (stillUrl != null)
+                          Opacity(
+                            opacity: watched ? 0.6 : 1,
+                            child: PitflixNetworkImage(
+                              stillUrl,
+                              fit: BoxFit.cover,
+                              errorBuilder: (context, error, stackTrace) =>
+                                  const SizedBox.shrink(),
+                            ),
+                          ),
+                      ],
                     ),
-                  ],
+                  ),
                 ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'E${episode.number}',
-                    style: AppTextStyles.dmSans(
-                      fontSize: 10,
-                      color: Colors.white.withValues(alpha: 0.35),
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    episode.title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTextStyles.dmSans(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 8,
-                    runSpacing: 4,
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '${episode.durationMinutes} min',
+                        isNext
+                            ? 'E${episode.number} · UP NEXT'
+                            : 'E${episode.number}',
                         style: AppTextStyles.dmSans(
-                          fontSize: 10,
-                          color: Colors.white.withValues(alpha: 0.35),
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 12 * 0.06,
+                          color: isNext
+                              ? AppColors.brandText
+                              : AppColors.textMuted,
                         ),
                       ),
-                      if (episode.rating != null)
-                        _MetaBadge(
-                          icon: Icons.star_rounded,
-                          text: '${episode.rating}',
-                          color: AppColors.star,
+                      const SizedBox(height: 3),
+                      Text(
+                        episode.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTextStyles.dmSans(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
                         ),
-                      if (episode.rewatchCount > 0)
-                        _MetaBadge(
-                          icon: Icons.replay,
-                          text: '×${episode.rewatchCount}',
-                          color: AppColors.textMuted,
-                        ),
-                      if (episode.reaction != null)
-                        Text(
-                          episode.reaction!,
-                          style: AppTextStyles.dmSans(
-                            fontSize: 10,
-                            color: AppColors.textMuted,
+                      ),
+                      const SizedBox(height: 4),
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          Text(
+                            '${episode.durationMinutes} min',
+                            style: AppTextStyles.dmSans(
+                              fontSize: 12,
+                              color: AppColors.textMuted,
+                            ),
                           ),
-                        ),
-                      if (episode.favoritePerson != null)
-                        _MetaBadge(
-                          icon: Icons.favorite,
-                          text: episode.favoritePerson!.name,
-                          color: AppColors.destructive,
-                        ),
+                          if (episode.rating != null)
+                            _MetaBadge(
+                              icon: Icons.star_rounded,
+                              text: '${episode.rating}',
+                              color: AppColors.star,
+                            ),
+                          if (episode.rewatchCount > 0)
+                            _MetaBadge(
+                              icon: Icons.replay,
+                              text: '×${episode.rewatchCount}',
+                              color: AppColors.textMuted,
+                            ),
+                          if (episode.reaction != null)
+                            Text(
+                              episode.reaction!,
+                              style: AppTextStyles.dmSans(
+                                fontSize: 12,
+                                color: AppColors.textMuted,
+                              ),
+                            ),
+                          if (episode.favoritePerson != null)
+                            _MetaBadge(
+                              icon: Icons.favorite,
+                              text: episode.favoritePerson!.name,
+                              color: AppColors.destructive,
+                            ),
+                        ],
+                      ),
                     ],
                   ),
-                ],
-              ),
+                ),
+                if (onToggleWatched != null)
+                  _WatchedToggle(watched: watched, onTap: onToggleWatched!),
+              ],
             ),
-          ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 36px round check on the right of an episode row; 48px tap target.
+class _WatchedToggle extends StatelessWidget {
+  final bool watched;
+  final VoidCallback onTap;
+
+  const _WatchedToggle({required this.watched, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      checked: watched,
+      label: watched ? 'Watched, tap to unmark' : 'Mark watched',
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: SizedBox(
+          width: 48,
+          height: 48,
+          child: Center(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: watched ? AppColors.success : Colors.transparent,
+                shape: BoxShape.circle,
+                border: watched
+                    ? null
+                    : Border.all(color: AppColors.textFaint, width: 2),
+              ),
+              child: watched
+                  ? const Icon(
+                      Icons.check_rounded,
+                      size: 20,
+                      color: AppColors.bgBase,
+                    )
+                  : null,
+            ),
+          ),
         ),
       ),
     );
@@ -1085,9 +1130,9 @@ class _MetaBadge extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(icon, size: 12, color: color),
+        Icon(icon, size: 14, color: color),
         const SizedBox(width: 2),
-        Text(text, style: AppTextStyles.dmSans(fontSize: 10, color: color)),
+        Text(text, style: AppTextStyles.dmSans(fontSize: 12, color: color)),
       ],
     );
   }

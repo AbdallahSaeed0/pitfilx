@@ -269,15 +269,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
                               AuthService.currentUser?.email ??
                               '',
                           style: AppTextStyles.dmSans(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w600,
+                            fontSize: 22,
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
                         const SizedBox(height: 2),
                         Text(
                           AuthService.currentUser?.email ?? '',
                           style: AppTextStyles.dmSans(
-                            fontSize: 12,
+                            fontSize: 13,
                             color: AppColors.textMuted,
                           ),
                         ),
@@ -289,9 +289,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             child: Text(
                               '${friends.length} friend${friends.length == 1 ? '' : 's'}',
                               style: AppTextStyles.dmSans(
-                                fontSize: 11,
+                                fontSize: 13,
                                 fontWeight: FontWeight.w600,
-                                color: AppColors.logoAccent,
+                                color: AppColors.brandText,
                               ),
                             ),
                           ),
@@ -302,14 +302,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   GestureDetector(
                     onTap: _openFriends,
                     child: Container(
-                      padding: const EdgeInsets.all(8),
+                      padding: const EdgeInsets.all(11),
                       decoration: BoxDecoration(
-                        color: AppColors.avatarBg,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: AppColors.borderInput,
-                          width: 1,
-                        ),
+                        color: AppColors.bgRaised,
+                        borderRadius: BorderRadius.circular(12),
                       ),
                       child: AnimatedBuilder(
                         animation: FriendsStore.incoming,
@@ -347,22 +343,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     onTap: _openEditProfile,
                     child: Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 8,
+                        horizontal: 16,
+                        vertical: 11,
                       ),
                       decoration: BoxDecoration(
-                        color: AppColors.avatarBg,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: AppColors.borderInput,
-                          width: 1,
-                        ),
+                        color: AppColors.bgRaised,
+                        borderRadius: BorderRadius.circular(12),
                       ),
                       child: Text(
                         'Edit',
                         style: AppTextStyles.dmSans(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
                     ),
@@ -371,14 +363,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   GestureDetector(
                     onTap: _openSettings,
                     child: Container(
-                      padding: const EdgeInsets.all(8),
+                      padding: const EdgeInsets.all(11),
                       decoration: BoxDecoration(
-                        color: AppColors.avatarBg,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: AppColors.borderInput,
-                          width: 1,
-                        ),
+                        color: AppColors.bgRaised,
+                        borderRadius: BorderRadius.circular(12),
                       ),
                       child: const Icon(
                         Icons.settings_outlined,
@@ -429,7 +417,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             const SizedBox(height: AppSpacing.sectionGap),
             SectionHeader(title: 'Watch Later', onSeeAll: _openLists),
             SizedBox(
-              height: 132,
+              height: 156,
               child: _buildPosterRow(
                 items: _watchLater,
                 error: _watchLaterError,
@@ -439,7 +427,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             const SizedBox(height: AppSpacing.sectionGap),
             SectionHeader(title: 'Movies'),
             SizedBox(
-              height: 132,
+              height: 156,
               child: _buildPosterRow(
                 items: _recentMovies,
                 error: _recentError,
@@ -449,7 +437,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             const SizedBox(height: AppSpacing.sectionGap),
             SectionHeader(title: 'Series'),
             SizedBox(
-              height: 132,
+              height: 156,
               child: _buildPosterRow(
                 items: _recentSeries,
                 error: _recentError,
@@ -472,7 +460,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
 
     if (items == null) {
-      return const PosterRowSkeleton(width: 90, height: 132);
+      return const PosterRowSkeleton(width: 104, height: 156);
     }
 
     if (items.isEmpty) {
@@ -492,8 +480,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
       itemBuilder: (context, i) {
         final t = items[i];
         return PosterCard(
-          width: 90,
-          height: 132,
+          width: 104,
+          height: 156,
           title: t.name,
           gradientSeed: t.gradientSeed,
           imageUrl: TmdbService.posterUrl(t.posterPath),
@@ -523,23 +511,30 @@ class _QuickStatTile extends StatelessWidget {
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.fromLTRB(14, 16, 14, 14),
+        padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
         decoration: BoxDecoration(
           color: AppColors.bgCard,
-          borderRadius: BorderRadius.circular(AppSpacing.cardRadiusMax),
+          borderRadius: BorderRadius.circular(16),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                value,
+                style: AppTextStyles.bebas(fontSize: 32, letterSpacing: 0.01),
+              ),
+            ),
+            const SizedBox(height: 4),
             Text(label, style: AppTextStyles.sectionLabel()),
-            const SizedBox(height: 4),
-            Text(value, style: AppTextStyles.bebas(fontSize: 22)),
-            const SizedBox(height: 4),
+            const SizedBox(height: 6),
             Text(
               'View stats',
               style: AppTextStyles.dmSans(
-                fontSize: 10,
-                color: AppColors.accent,
+                fontSize: 12,
+                color: AppColors.brandText,
               ),
             ),
           ],

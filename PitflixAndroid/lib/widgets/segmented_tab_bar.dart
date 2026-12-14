@@ -24,45 +24,52 @@ class SegmentedTabBar extends StatelessWidget {
         AppSpacing.screenPadding,
         0,
       ),
-      child: Row(
-        children: [
-          for (var i = 0; i < tabs.length; i++)
-            Expanded(
-              child: GestureDetector(
-                onTap: () => onChanged(i),
-                behavior: HitTestBehavior.opaque,
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  curve: Curves.easeInOut,
-                  alignment: Alignment.center,
-                  padding: const EdgeInsets.only(bottom: 10),
-                  decoration: BoxDecoration(
-                    border: Border(
-                      bottom: BorderSide(
-                        width: 2,
+      // Pill segmented control ("Cinematic Noir" redesign): the active
+      // segment is a white pill with dark text.
+      child: Container(
+        height: 44,
+        padding: const EdgeInsets.all(4),
+        decoration: BoxDecoration(
+          color: const Color(0xFF161616),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Row(
+          children: [
+            for (var i = 0; i < tabs.length; i++)
+              Expanded(
+                child: Semantics(
+                  button: true,
+                  selected: i == activeIndex,
+                  child: GestureDetector(
+                    onTap: () => onChanged(i),
+                    behavior: HitTestBehavior.opaque,
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 200),
+                      curve: Curves.easeInOut,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
                         color: i == activeIndex
-                            ? AppColors.logoAccent
-                            : AppColors.tabInactiveBorder,
+                            ? AppColors.textPrimary
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: AnimatedDefaultTextStyle(
+                        duration: const Duration(milliseconds: 200),
+                        style: AppTextStyles.dmSans(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: i == activeIndex
+                              ? AppColors.bgBase
+                              : AppColors.inactiveTabText,
+                        ),
+                        child: Text(tabs[i]),
                       ),
                     ),
                   ),
-                  child: AnimatedDefaultTextStyle(
-                    duration: const Duration(milliseconds: 200),
-                    style: AppTextStyles.dmSans(
-                      fontSize: 14,
-                      fontWeight: i == activeIndex
-                          ? FontWeight.w600
-                          : FontWeight.w400,
-                      color: i == activeIndex
-                          ? AppColors.logoAccent
-                          : AppColors.inactiveTabText,
-                    ),
-                    child: Text(tabs[i]),
-                  ),
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }

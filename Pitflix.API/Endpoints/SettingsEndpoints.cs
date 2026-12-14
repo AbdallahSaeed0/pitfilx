@@ -41,11 +41,17 @@ app.MapGet("/api/settings", async (LibraryRepository repo, LibraryContext db, Ca
         stremioAddonManifestUrl = StremioAddonService.DefaultManifestUrl;
     var cometAddonManifestUrl = await repo.GetSettingAsync("CometAddonManifestUrl", ct).ConfigureAwait(false);
     if (string.IsNullOrWhiteSpace(cometAddonManifestUrl) ||
-        string.Equals(
-            cometAddonManifestUrl.Trim(),
-            StremioAddonService.LegacyCometManifestUrl,
-            StringComparison.OrdinalIgnoreCase))
+        StremioAddonService.IsLegacyCometManifestUrl(cometAddonManifestUrl))
         cometAddonManifestUrl = StremioAddonService.DefaultCometManifestUrl;
+    var mediaFusionAddonManifestUrl = await repo.GetSettingAsync("MediaFusionAddonManifestUrl", ct).ConfigureAwait(false);
+    if (string.IsNullOrWhiteSpace(mediaFusionAddonManifestUrl))
+        mediaFusionAddonManifestUrl = StremioAddonService.DefaultMediaFusionManifestUrl;
+    var magnetioAddonManifestUrl = await repo.GetSettingAsync("MagnetioAddonManifestUrl", ct).ConfigureAwait(false);
+    if (string.IsNullOrWhiteSpace(magnetioAddonManifestUrl))
+        magnetioAddonManifestUrl = StremioAddonService.DefaultMagnetioManifestUrl;
+    var meteorAddonManifestUrl = await repo.GetSettingAsync("MeteorAddonManifestUrl", ct).ConfigureAwait(false);
+    if (string.IsNullOrWhiteSpace(meteorAddonManifestUrl))
+        meteorAddonManifestUrl = StremioAddonService.DefaultMeteorManifestUrl;
     var paths = await repo.GetAllLibraryPathsAsync(ct).ConfigureAwait(false);
     var pinnedScanPaths = (await repo.GetPinnedScanPathsAsync(ct).ConfigureAwait(false)).ToList();
     var excludedScanPaths = (await repo.GetExcludedScanPathsAsync(ct).ConfigureAwait(false)).ToList();
@@ -110,6 +116,9 @@ app.MapGet("/api/settings", async (LibraryRepository repo, LibraryContext db, Ca
         qbittorrentPassword = qbittorrentPasswordMasked,
         stremioAddonManifestUrl,
         cometAddonManifestUrl,
+        mediaFusionAddonManifestUrl,
+        magnetioAddonManifestUrl,
+        meteorAddonManifestUrl,
         libraryPaths = paths,
         pinnedScanPaths,
         excludedScanPaths,
@@ -204,14 +213,40 @@ app.MapPost("/api/settings", async (SettingsBody body, LibraryRepository repo, C
         var manifestUrl = body.CometAddonManifestUrl.Trim();
         if (string.IsNullOrEmpty(manifestUrl))
             manifestUrl = StremioAddonService.DefaultCometManifestUrl;
-        else if (string.Equals(
-                     manifestUrl,
-                     StremioAddonService.LegacyCometManifestUrl,
-                     StringComparison.OrdinalIgnoreCase))
+        else if (StremioAddonService.IsLegacyCometManifestUrl(manifestUrl))
             manifestUrl = StremioAddonService.DefaultCometManifestUrl;
         if (!StremioAddonService.TryValidatePublicHttpsUrl(manifestUrl, out _, out var manifestError))
             return Results.BadRequest(new { error = manifestError });
         await repo.SaveSettingAsync("CometAddonManifestUrl", manifestUrl, ct).ConfigureAwait(false);
+    }
+
+    if (body.MediaFusionAddonManifestUrl != null)
+    {
+        var manifestUrl = body.MediaFusionAddonManifestUrl.Trim();
+        if (string.IsNullOrEmpty(manifestUrl))
+            manifestUrl = StremioAddonService.DefaultMediaFusionManifestUrl;
+        if (!StremioAddonService.TryValidatePublicHttpsUrl(manifestUrl, out _, out var manifestError))
+            return Results.BadRequest(new { error = manifestError });
+        await repo.SaveSettingAsync("MediaFusionAddonManifestUrl", manifestUrl, ct).ConfigureAwait(false);
+    }
+
+    if (body.MagnetioAddonManifestUrl != null)
+    {
+        var manifestUrl = body.MagnetioAddonManifestUrl.Trim();
+        if (string.IsNullOrEmpty(manifestUrl))
+            manifestUrl = StremioAddonService.DefaultMagnetioManifestUrl;
+        if (!StremioAddonService.TryValidatePublicHttpsUrl(manifestUrl, out _, out var manifestError))
+            return Results.BadRequest(new { error = manifestError });
+        await repo.SaveSettingAsync("MagnetioAddonManifestUrl", manifestUrl, ct).ConfigureAwait(false);
+    }
+    if (body.MeteorAddonManifestUrl != null)
+    {
+        var manifestUrl = body.MeteorAddonManifestUrl.Trim();
+        if (string.IsNullOrEmpty(manifestUrl))
+            manifestUrl = StremioAddonService.DefaultMeteorManifestUrl;
+        if (!StremioAddonService.TryValidatePublicHttpsUrl(manifestUrl, out _, out var manifestError))
+            return Results.BadRequest(new { error = manifestError });
+        await repo.SaveSettingAsync("MeteorAddonManifestUrl", manifestUrl, ct).ConfigureAwait(false);
     }
 
     if (body.OpenSubtitlesAppName != null)

@@ -107,7 +107,18 @@ export function PreviewLayout({
             </div>
             <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
               <h2 className="text-3xl font-extrabold leading-none tracking-tight text-white drop-shadow-lg sm:text-[44px]">
-                {historyShowName(featured, upNext)}
+                {detailPath ? (
+                  <button
+                    type="button"
+                    title={`Open ${historyShowName(featured, upNext)}`}
+                    className="text-left"
+                    onClick={() => navigate(detailPath!)}
+                  >
+                    {historyShowName(featured, upNext)}
+                  </button>
+                ) : (
+                  historyShowName(featured, upNext)
+                )}
               </h2>
               <span className="text-[15px] text-white/80">{historyMetaLine(featured)}</span>
             </div>
@@ -129,15 +140,6 @@ export function PreviewLayout({
               <Play className="h-4 w-4 fill-current" />
               Resume
             </button>
-            {detailPath ? (
-              <button
-                type="button"
-                onClick={() => navigate(detailPath)}
-                className="flex h-12 items-center rounded-lg bg-white/[0.16] px-5 text-[15px] font-bold text-white backdrop-blur-sm hover:bg-white/[0.26]"
-              >
-                More info
-              </button>
-            ) : null}
             <button
               type="button"
               aria-label="Remove or mark completed"
